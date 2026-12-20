@@ -34,6 +34,7 @@
 
 #define REG_02 0x02u
 #define REG_0B 0x0Bu
+#define REG_5A 0x5Au     /* FSK sync word: 5A bytes 0-1, 5B bytes 2-3 */
 #define REG_0C 0x0Cu
 #define REG_5F 0x5Fu
 #define IRQ_FSK_FIFO_ALMOST_FULL (1u << 12)
@@ -63,7 +64,8 @@ struct globals {
     const app_api_t *api;
     bal_game_t *gm;                      /* on app_main's stack */
     bal_shot_t shot;
-    uint8_t rx[BAL_FRAME_LEN], tx[BAL_FRAME_LEN];
+    uint8_t rx[BAL_FRAME_LEN] __attribute__((aligned(2)));
+    uint8_t tx[BAL_FRAME_LEN] __attribute__((aligned(2)));  /* FIFO: 16-bit words */
     char call[BAL_CALL_LEN + 1], peer[BAL_CALL_LEN + 1];
 };
 static struct globals g;
@@ -132,8 +134,9 @@ static void fsk_send(const uint8_t *bytes)
     SEQ(SEQ_SETUP);
     A->tx_set_params();
     SEQ(SEQ_TX_LOAD);
-    for (uint8_t i = 0; i < BAL_FRAME_LEN; i += 2u)
-        A->bk_write(REG_5F, (uint16_t)(bytes[i] | (bytes[i + 1u] << 8)));
+    const uint16_t *w = (const uint16_t *)(const void *)bytes;  /* aligned, LE */
+    for (uint32_t i = 0; i < FRAME_WORDS; i++)
+        A->bk_write(REG_5F, w[i]);
     SEQ(SEQ_TX_GO);
     for (uint16_t t = FRAME_WORDS * 3u + 100u; t && !(A->bk_read(REG_0C) & 1u); t--)
         A->delay_ms(5);
@@ -157,7 +160,7 @@ static void resend(void)
  * sent once from the stack. */
 static void send(uint8_t type, const void *p, uint8_t n, bool reliable)
 {
-    uint8_t once[BAL_FRAME_LEN];
+    uint8_t once[BAL_FRAME_LEN] __attribute__((aligned(2)));
     uint8_t *f = reliable ? g.tx : once;
     f[BAL_O_TYPE] = type;
     copy(f + BAL_O_SESSION, &g.session, 2u);       /* little endian MCU */
@@ -195,10 +198,8 @@ static uint8_t receive(void)
                       ? (uint8_t)(FRAME_WORDS - g.rx_index) : 4u;
             while (n--) {
                 const uint16_t w = A->bk_read(REG_5F);
-                if (g.rx_index < FRAME_WORDS) {
-                    g.rx[2u * g.rx_index] = (uint8_t)w;
-                    g.rx[2u * g.rx_index++ + 1u] = (uint8_t)(w >> 8);
-                }
+                if (g.rx_index < FRAME_WORDS)              /* LE MCU */
+                    ((uint16_t *)(void *)g.rx)[g.rx_index++] = w;
             }
         }
     }
@@ -207,8 +208,7 @@ static uint8_t receive(void)
     const bool crc_ok = !(A->bk_read(REG_0B) & 0x0010u);
     rx_arm();
     const uint8_t type = crc_ok ? bal_frame_open(g.rx) : 0u;
-    uint16_t session;
-    copy(&session, g.rx + BAL_O_SESSION, 2u);
+    const uint16_t session = ((const uint16_t *)(const void *)g.rx)[BAL_O_SESSION / 2u];
     return (type == BAL_T_INVITE || session == g.session) ? type : 0u;
 }
 
@@ -548,6 +548,10 @@ void app_main(const app_api_t *api)
     g.version = BAL_GAME_VERSION;
     g.held = A->get_key();               /* the launch key may still be down */
     g.msg = MSG_NONE;
+    /* The FSK sequences set our own sync word: give the firmware back its
+     * value on exit (AirCopy relies on what the BK4819 holds). */
+    uint16_t sync[2];
+    for (uint32_t i = 0; i < 2u; i++) sync[i] = A->bk_read(REG_5A + i);
     A->boot_callsign(g.call, sizeof g.call);  /* NUL padded: g starts zeroed */
     A->backlight_on();
 
@@ -588,4 +592,5 @@ void app_main(const app_api_t *api)
         A->delay_ms(TICK_MS);
     }
     radio_off();
+    for (uint32_t i = 0; i < 2u; i++) A->bk_write(REG_5A + i, sync[i]);
 }

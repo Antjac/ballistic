@@ -32,7 +32,7 @@ tools/render_preview.py  renders in-game screens (doc/preview.png) as the app dr
 ### Memory budget
 
 An overlay app has **4 KiB of RAM for its code, data and variables**, however
-much flash is available. Ballistic takes **4060 bytes (99 %)**, leaving 36
+much flash is available. Ballistic takes **4064 bytes (99 %)**, leaving 32
 bytes. What makes it fit:
 
 - the game state (~140 B) is on the stack, not in the overlay;

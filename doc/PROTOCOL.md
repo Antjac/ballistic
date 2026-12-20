@@ -203,7 +203,7 @@ What a receiver sees on the UV-K5 physical layer, in transmission order:
 | Part | Length | Notes |
 |---|---|---|
 | preamble | 7 bytes | `0xAA`/`0x55` alternating (REG_59 bits 7–4 = 6) |
-| sync word | 4 bytes | REG_59 bit 3 = 4-byte sync |
+| sync word | 4 bytes | `1A CF FC 1D` (REG_5A `0x1ACF`, REG_5B `0xFC1D`) |
 | data | 24 bytes | the Ballistic frame (section 2), scrambled |
 | CRC | 2 bytes | added and checked by the BK4819 (REG_5C `0x5665`) |
 
@@ -237,12 +237,17 @@ setting, so that change would come with a new `PROTO_VER`.
 
 ### Sync word
 
-The app does not program the sync word registers (REG_5A, REG_5B): like BEAM
-and AirCopy, it uses whatever value the BK4819 holds. That value is the same on
-two radios running the same firmware, but the firmware's MDC roger beep writes
-`55 55 55 AA` into them. If two radios disagree on the sync word, they do not
-hear each other; restarting both radios is a workaround until the app sets the
-sync word itself.
+The app sets the 4-byte sync word itself: REG_5A = `0x1ACF`, REG_5B =
+`0xFC1D`, the CCSDS attached sync marker, chosen for its low autocorrelation
+and because it looks nothing like the `AA`/`55` preamble. Left alone, the sync
+word would be whatever the BK4819 last held (the firmware's MDC roger beep
+writes `55 55 55 AA`), and two radios that disagree on it never hear each
+other. The app reads the firmware's value at start and writes it back on exit,
+so AirCopy and the MDC roger keep working.
+
+The byte order on the air follows the BK4819's handling of those registers,
+which is not documented: a third-party receiver should try `1ACFFC1D` and its
+byte-swapped forms.
 
 ### Channel use
 

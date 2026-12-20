@@ -23,6 +23,13 @@ def add_fsk_sequences(a):
         (0x5C, 0x5665),             # enable CRC
         (0x5D, (24 - 1) << 8),      # FSK data length 24 bytes (BAL_FRAME_LEN)
         (0x5E, 0x3204),
+        # Sync word, set explicitly: left alone, it is whatever the BK4819
+        # last held (the firmware's MDC roger writes 55 55 55 AA there), and
+        # two radios that disagree on it never hear each other.  1ACFFC1D is
+        # the CCSDS attached sync marker: low autocorrelation, unlike the
+        # AA/55 preamble.
+        (0x5A, 0x1ACF),             # sync bytes 0-1
+        (0x5B, 0xFC1D),             # sync bytes 2-3
     ]
     seq("SEQ_SETUP", SETUP + RESET) # before a transmission
     # SETUP, then BK4819_ResetFSK + BK4819_PrepareFSKReceive: (re)arm the
