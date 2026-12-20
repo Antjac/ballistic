@@ -1,6 +1,8 @@
 # Shared by the two Ballistic apps' gen_assets.py: the BK4819 FSK register
-# sequences (same modem settings as the firmware's BEAM/AirCopy: FSK 1200
-# bauds, CRC on) with a 24-byte packet (BAL_FRAME_LEN).
+# sequences (the firmware's BEAM/AirCopy modem settings: FSK 1200 bauds, CRC
+# on) with a 24-byte packet (BAL_FRAME_LEN) and, unlike AirCopy, the FSK
+# scrambler off (REG_59 bit 13): the data bytes go on the air as they are, so
+# any 1200-baud FSK decoder reads them (doc/PROTOCOL.md, tools/bal_decode.py).
 
 def add_fsk_sequences(a):
     SEQ_DELAY = 0xFF
@@ -42,7 +44,7 @@ def add_fsk_sequences(a):
         (0x30, 0xBFF1),
         (0x3F, 0x3000),             # FSK RX finished | FIFO almost full interrupts
         (0x59, 0x4068),             # clear RX FIFO
-        (0x59, 0x3068),             # scramble + FSK RX enable
+        (0x59, 0x1068),             # FSK RX enable, scrambler off
     ])
     seq("SEQ_TX_LOAD", [            # BK4819_SendFSKData, before the FIFO fill
         (SEQ_DELAY, 30),
@@ -52,7 +54,7 @@ def add_fsk_sequences(a):
     ])
     seq("SEQ_TX_GO", [              # BK4819_SendFSKData, after the FIFO fill
         (SEQ_DELAY, 20),
-        (0x59, 0x2868),             # FSK TX enable
+        (0x59, 0x0868),             # FSK TX enable, scrambler off
     ])
     seq("SEQ_TX_END", [             # BK4819_SendFSKData tail + PA bias off
         (0x02, 0x0000),

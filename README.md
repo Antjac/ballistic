@@ -23,8 +23,10 @@ port/uvk5/
                       title_art.py draws the title screen at build time
   common/             generator of the FSK register sequences (assets)
 doc/PROTOCOL.md       normative specification (rules, physics, frames)
-tests/                Python reference and agreement test against the C core
+tests/                Python reference and agreement test against the C core,
+                      decoder test on synthetic recordings (fsk_wav.py)
   sim/                two-radio simulator: the real app, twice, over a lossy channel
+tools/bal_decode.py   decodes Ballistic frames from a recording (WAV, NFM)
 tools/build_uvk5.sh   builds the app with the firmware's Docker toolchain
 tools/size_report.sh  per-function and total size of the app
 tools/render_preview.py  renders in-game screens (doc/preview.png) as the app draws them
@@ -33,7 +35,7 @@ tools/render_preview.py  renders in-game screens (doc/preview.png) as the app dr
 ### Memory budget
 
 An overlay app has **4 KiB of RAM for its code, data and variables**, however
-much flash is available. Ballistic takes **4056 bytes (99 %)**, leaving 40
+much flash is available. Ballistic takes **4088 bytes (99 %)**, leaving 8
 bytes. What makes it fit:
 
 - the game state (~140 B) is on the stack, not in the overlay;
@@ -54,7 +56,7 @@ put it elsewhere).
 
 ```bash
 tools/build_uvk5.sh      # → dist/Ballistic.app
-tests/run_tests.sh       # C core against the Python reference
+tests/run_tests.sh       # C core against the Python reference, decoder test
 tests/run_sim.sh         # two-radio simulator (-v [loss crc seed]: one match, traced)
 ```
 
@@ -122,11 +124,18 @@ On screen:
 ## Amateur radio use
 
 Ballistic transmits, so it is for licensed radio amateurs, each with their own
-callsign (the one in the firmware's boot message, sent in every frame). Check
-your country's rules before playing on the air. Points worth knowing:
+callsign (the one in the firmware's boot message). Check your country's rules
+before playing on the air (in France, the class 3 novice licence does not
+allow data modes).
 
-- frames are not encrypted and the protocol is public (`doc/PROTOCOL.md`); the
-  chip's fixed, keyless scrambler is described there;
+**Every frame carries the sender's callsign in ASCII; frames are neither
+encrypted nor scrambled, the protocol is public (`doc/PROTOCOL.md`), and
+`tools/bal_decode.py` decodes a recording of them.** The first frames of a
+game also carry the tag `BAL0.2` (Ballistic, version 0.2), so a listener can
+tell what is on the air.
+
+Points worth knowing:
+
 - pick a free frequency in a data segment of your band plan, away from APRS,
   repeaters and calling frequencies, and listen before hosting;
 - hosting stops on its own after 2 minutes;

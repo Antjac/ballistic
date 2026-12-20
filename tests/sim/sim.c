@@ -202,6 +202,10 @@ static void m_bk_write(uint8_t reg, uint16_t v)
         return;
     }
     if (reg != 0x59) return;
+    if (v & 0x2000u) {                          /* frames go unscrambled */
+        fprintf(stderr, "FSK scrambler turned on (REG_59 = %04x)\n", v);
+        exit(2);
+    }
     if (v & 0x8000u) r->ntx = 0;                /* clear TX FIFO */
     if (v & 0x0800u) {                          /* FSK TX enable */
         if (nair >= MAX_AIR) { fprintf(stderr, "too many frames\n"); exit(2); }

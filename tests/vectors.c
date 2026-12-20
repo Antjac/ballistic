@@ -40,6 +40,7 @@ int main(void)
     f[BAL_O_SESSION] = 0x34; f[BAL_O_SESSION + 1] = 0x12;
     f[BAL_O_SEQ] = 7;
     for (unsigned i = 0; i < BAL_CALL_LEN; i++) f[BAL_O_CALL + i] = (uint8_t)"F4ABC\0"[i];
+    for (unsigned i = 0; i < BAL_PAYLOAD; i++) f[BAL_O_P + i] = BAL_PAD;
     f[BAL_O_P] = 3; f[BAL_O_P + 1] = 45; f[BAL_O_P + 2] = 60;
     bal_frame_seal(f);
     printf("frame");

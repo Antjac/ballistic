@@ -8,7 +8,8 @@
  *   2..3   session id (chosen at random by the host)
  *   4      sequence number of the sender (wraps)
  *   5..10  sender callsign, ASCII, NUL padded (station identification)
- *   11..21 payload, zero padded
+ *   11..21 payload, padded with 0x55 (alternating bits: no long runs of
+ *          identical bits on the air, which carries the bytes unscrambled)
  *   22..23 CRC-16/CCITT-FALSE of bytes 0..21
  *
  * Frames are handled in place, as byte arrays: the sender fills bytes 1..21
@@ -25,9 +26,11 @@
 
 #define BAL_FRAME_LEN  24u
 #define BAL_MAGIC      0xBAu
-#define BAL_PROTO_VER  1u
+#define BAL_PROTO_VER  2u
 #define BAL_CALL_LEN   6u
 #define BAL_PAYLOAD    11u
+#define BAL_PAD        0x55u
+#define BAL_TAG_LEN    6u   /* ASCII "BAL" + app version, e.g. "BAL0.2" */
 
 #define BAL_O_TYPE     1u
 #define BAL_O_SESSION  2u
@@ -37,8 +40,8 @@
 #define BAL_O_CRC      22u
 
 enum {
-    BAL_T_INVITE = 1,   /* host -> all : seed u32, game version u8          */
-    BAL_T_JOIN   = 2,   /* guest -> host                                    */
+    BAL_T_INVITE = 1,   /* host -> all : seed u32, game version u8, tag     */
+    BAL_T_JOIN   = 2,   /* guest -> host : the same as the INVITE's         */
     BAL_T_SHOT   = 3,   /* turn u8, angle u8, power u8, state hash u16      */
     BAL_T_ACK    = 4,   /* acked seq u8, acked type u8                      */
     BAL_T_BYE    = 5,   /* leaving the game                                 */

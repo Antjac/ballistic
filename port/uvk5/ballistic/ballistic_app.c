@@ -9,8 +9,9 @@
  * Game logic: the portable core (core/), compiled into this translation unit.
  * PHY: the BK4819 FSK modem at 1200 bauds, driven from register sequences in
  * the assets as the firmware's BEAM app drives it.  Link: 24-byte bal_proto
- * frames in the clear, with the boot-message callsign; JOIN and SHOT repeated
- * until acknowledged.  See doc/PROTOCOL.md.
+ * frames in the clear (FSK scrambler off), with the boot-message callsign;
+ * INVITE and JOIN carry APP_TAG ("BAL" + version, set by build.sh); JOIN and
+ * SHOT repeated until acknowledged.  See doc/PROTOCOL.md.
  *
  * Everything must fit the 4 KiB overlay (code + data + bss): the state lives
  * in one struct (one base address for Thumb-1 code) and the game state on
@@ -62,8 +63,8 @@ struct globals {
     uint8_t angle[2], power[2];
     uint16_t session;
     uint32_t deadline, invite_at, seed;
-    uint8_t version;                     /* = BAL_GAME_VERSION: with seed, the
-                                            INVITE payload (little endian)  */
+    uint8_t version;                     /* = BAL_GAME_VERSION: with seed and */
+    char tag[BAL_TAG_LEN];               /* APP_TAG, the INVITE/JOIN payload */
     const app_api_t *api;
     bal_game_t *gm;                      /* on app_main's stack */
     bal_shot_t shot;
@@ -104,8 +105,11 @@ static void bk_seq(uint16_t offset, uint16_t len)
     }
 }
 #define SEQ(name) bk_seq(name, name##_LEN)
-_Static_assert(offsetof(struct globals, version) == offsetof(struct globals, seed) + 4u,
-               "INVITE payload: seed then version");
+_Static_assert(offsetof(struct globals, version) == offsetof(struct globals, seed) + 4u &&
+               offsetof(struct globals, tag) == offsetof(struct globals, seed) + 5u &&
+               sizeof APP_TAG == BAL_TAG_LEN + 1u && 5u + BAL_TAG_LEN == BAL_PAYLOAD,
+               "INVITE/JOIN payload: seed, version, tag");
+_Static_assert(BAL_GAME_VERSION == 1u, "app_main writes it as \"\\1\"");
 _Static_assert(SEQ_SETUP_LEN <= SEQ_ARM_LEN && SEQ_TX_END_LEN <= SEQ_ARM_LEN,
                "bk_seq buffer too small");
 
@@ -171,7 +175,7 @@ static void send(uint8_t type, const void *p, uint8_t n, bool reliable)
     copy(f + BAL_O_SESSION, &g.session, 2u);       /* little endian MCU */
     f[BAL_O_SEQ] = ++g.seq;
     copy(f + BAL_O_CALL, g.call, BAL_CALL_LEN);
-    for (uint8_t i = 0; i < BAL_PAYLOAD; i++) f[BAL_O_P + i] = 0;
+    for (uint8_t i = 0; i < BAL_PAYLOAD; i++) f[BAL_O_P + i] = BAL_PAD;
     copy(f + BAL_O_P, p, n);
     bal_frame_seal(f);
     if (!reliable) {
@@ -475,7 +479,7 @@ static void menu_key(uint8_t key)
         }
     } else if (key == APP_KEY_MENU && g.state == ST_SEARCH && g.invited) {
         g.state = ST_JOINING;
-        send(BAL_T_JOIN, NULL, 0, true);
+        send(BAL_T_JOIN, &g.seed, BAL_PAYLOAD, true);  /* INVITE's seed, our tag */
     }
 }
 
@@ -551,7 +555,7 @@ void app_main(const app_api_t *api)
     A = api;
     g.gm = &game;
     g.running = g.dirty = true;
-    g.version = BAL_GAME_VERSION;
+    copy(&g.version, "\1" APP_TAG, 1u + BAL_TAG_LEN);  /* BAL_GAME_VERSION, tag */
     g.held = A->get_key();               /* the launch key may still be down */
     g.msg = MSG_NONE;
     /* The FSK sequences set our own sync word: give the firmware back its
@@ -578,7 +582,7 @@ void app_main(const app_api_t *api)
                     g.state = ST_MENU;
                     g.msg = MSG_NO_PLAYER;
                 } else {
-                    send(BAL_T_INVITE, &g.seed, 5u, false);
+                    send(BAL_T_INVITE, &g.seed, BAL_PAYLOAD, false);
                     g.invite_at = later(INVITE_MS);
                 }
                 g.dirty = true;

@@ -16,3 +16,4 @@ else
   diff --strip-trailing-cr "$OUT/c.txt" "$OUT/py.txt" | head -20
   echo "FAIL: C core and Python reference differ"; exit 1
 fi
+(cd "$ROOT/tests" && python fsk_wav.py) | tail -1

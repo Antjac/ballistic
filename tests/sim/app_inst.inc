@@ -17,6 +17,7 @@
 #define SIM_CAT_(a, b) a##b
 #define SIM_CAT(a, b) SIM_CAT_(a, b)
 #define app_main SIM_CAT(app_main_, SIM_ID)
+#define APP_TAG "BALsim"          /* build.sh passes "BAL" + version */
 #include "ballistic_app.c"
 #undef app_main
 

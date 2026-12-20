@@ -1,4 +1,4 @@
-# Ballistic: game and protocol specification (v1)
+# Ballistic: game and protocol specification (v2)
 
 This document is the reference for every port (UV-K5, PC, ESP32, phone…). Two
 conforming terminals can play together even if they share no code. The
@@ -6,7 +6,9 @@ reference implementation is `tests/bal_ref.py`, and `tests/run_tests.sh`
 checks that the C core (`core/`) produces exactly the same results.
 
 - Game version (rules and physics): `GAME_VERSION = 1`
-- Protocol version (frames): `PROTO_VER = 1`
+- Protocol version (frames): `PROTO_VER = 2` (Ballistic 0.2). Version 1
+  (Ballistic 0.1.x) had the same frames, sent with the BK4819 scrambler on
+  and zero padding: the two cannot hear each other.
 
 ## 1. Principle: send the shots, not the game state
 
@@ -127,23 +129,31 @@ Every frame is 24 bytes long. Multi-byte fields are little endian.
 | 2–3 | session id (picked at random by the host) |
 | 4 | sender's sequence number (wraps from 255 to 0) |
 | 5–10 | sender's callsign, ASCII, padded with NUL bytes (0x00) |
-| 11–21 | payload, zero padded |
+| 11–21 | payload, padded with `0x55` |
 | 22–23 | CRC-16/CCITT-FALSE of bytes 0–21 |
 
-Frames are sent **in the clear**: no encryption, no key, and the callsign is
-in every frame (amateur radio rules). The UV-K5 physical layer whitens the bits
-on the air with the BK4819's fixed scrambler (see section 5): that is line
-coding, not secrecy.
+Frames are sent **in the clear**: no encryption, no scrambling, and the
+callsign is in every frame, in ASCII (amateur radio rules). Any 1200-baud FSK
+decoder reads them; `tools/bal_decode.py` is one (see section 6).
+
+The padding byte `0x55` (`01010101`) keeps the bit stream from long runs of
+identical bits, which the receiver needs to hold its bit timing.
 
 | Type | Name | Payload | Reliable |
 |---|---|---|---|
-| 1 | INVITE | seed u32, GAME_VERSION u8 | no, repeated every 5 to 5.5 s, 24 times at most (~2 min) |
-| 2 | JOIN | — (session = the INVITE's) | yes |
+| 1 | INVITE | seed u32, GAME_VERSION u8, tag (6 ASCII bytes) | no, repeated every 5 to 5.5 s, 24 times at most (~2 min) |
+| 2 | JOIN | the INVITE's seed, the guest's GAME_VERSION and tag (session = the INVITE's) | yes |
 | 3 | SHOT | turn u8, angle u8, power u8, hash u16 (state **before** the shot) | yes |
 | 4 | ACK | acknowledged seq u8, acknowledged type u8 | no |
 | 5 | BYE | — | no |
 
 Apart from INVITE, a frame whose session is not the game's is ignored.
+
+The **tag** says, in plain ASCII, what is on the air: `BAL` (Ballistic)
+followed by the application's version without its patch number, for example
+`BAL0.2`. A decoded INVITE or JOIN thus reads `F4ABC ... BAL0.2` without this
+document. It is informative: receivers do not check it (`GAME_VERSION` and
+`PROTO_VER` decide compatibility).
 
 ### Reliability (stop-and-wait)
 
@@ -186,9 +196,9 @@ The protocol does not depend on the medium: a physical layer only has to carry
 24-byte blocks.
 
 - **UV-K5 / UV-K1 (current)**: the BK4819 FSK modem at 1200 bauds, FM on the
-  VFO frequency, with the same settings as BEAM/AirCopy (REG_58 `0x00C1`,
-  REG_72 `0x3065`, hardware CRC on, 7-byte preamble, 4-byte sync word) and a
-  24-byte packet (REG_5D `0x1700`). The FIFO takes 16-bit words,
+  VFO frequency, with the settings of BEAM/AirCopy (REG_58 `0x00C1`,
+  REG_72 `0x3065`, hardware CRC on, 7-byte preamble, 4-byte sync word) but
+  the scrambler off, and a 24-byte packet (REG_5D `0x1700`). The FIFO takes 16-bit words,
   `byte[2i] | byte[2i+1] << 8`. Every BK4819 or BK4829 based terminal is
   compatible. See [On the air](#6-on-the-air) for what an SDR receives.
 - **Options for other terminals**:
@@ -204,36 +214,25 @@ What a receiver sees on the UV-K5 physical layer, in transmission order:
 |---|---|---|
 | preamble | 7 bytes | `0xAA`/`0x55` alternating (REG_59 bits 7–4 = 6) |
 | sync word | 4 bytes | `1A CF FC 1D` (REG_5A `0x1ACF`, REG_5B `0xFC1D`) |
-| data | 24 bytes | the Ballistic frame (section 2), scrambled |
+| data | 24 bytes | the Ballistic frame (section 4), as is |
 | CRC | 2 bytes | added and checked by the BK4819 (REG_5C `0x5665`) |
 
 About 37 bytes, so roughly 0.25 s at 1200 bauds, plus the transmitter's
 start-up and tail delays.
 
-### Scrambling
+### No scrambling
 
-Ballistic keeps the BEAM/AirCopy modem settings, and those turn the BK4819
-**FSK scrambler** on in both directions: REG_59 = `0x2868` to transmit
-(bit 13 scramble, bit 11 TX enable) and `0x3068` to receive (bit 13 scramble,
-bit 12 RX enable). The firmware's own driver labels bit 13 "Enable FSK
-Scramble".
+The BK4819 has an FSK scrambler (REG_59 bit 13), which the firmware's
+BEAM/AirCopy turn on. Beken does not publish its polynomial, so a generic FSK
+decoder could not read scrambled bytes. Since protocol version 2 Ballistic
+keeps it **off** in both directions: REG_59 = `0x0868` to transmit (bit 11
+TX enable) and `0x1068` to receive (bit 12 RX enable). The 24 data bytes are
+on the air exactly as in section 4.
 
-- It is a **fixed** transformation done by the chip, with **no key**: two
-  radios with the same settings descramble each other, and nothing is hidden
-  from any other BK4819 radio. Its purpose is to whiten the bit stream (avoid
-  long runs of identical bits) so the receiver keeps bit timing.
-- Beken does not publish the scrambler's polynomial, as far as we know. A
-  generic FSK decoder (an SDR with minimodem, GNU Radio, etc.) therefore sees
-  the preamble and sync word in the clear but the 24 data bytes **whitened**,
-  until the scrambler is identified. Any UV-K5 or UV-K1 running Ballistic, or a
-  BK4819 configured as above, reads the frames in the clear.
-- The frame format, the CRC and this physical layer are all published here,
-  so the transmissions remain documented and decodable: the scrambler is not
-  used to obscure their meaning.
-
-Turning the scrambler off (bit 13 = 0 on both sides) would make the data bytes
-readable by any 1200-baud FSK decoder. Both players would need the same
-setting, so that change would come with a new `PROTO_VER`.
+Without the scrambler nothing breaks up long runs of identical bits, hence
+the `0x55` padding. Whether the BK4819 keeps bit timing through the runs that
+remain (a callsign's NUL padding, zero bytes in a seed or a hash) has not been
+checked on a radio yet.
 
 ### Sync word
 
@@ -247,7 +246,26 @@ so AirCopy and the MDC roger keep working.
 
 The byte order on the air follows the BK4819's handling of those registers,
 which is not documented: a third-party receiver should try `1ACFFC1D` and its
-byte-swapped forms.
+byte-swapped form `CF1A1DFC`, with either bit order.
+
+### Decoding a recording
+
+`tools/bal_decode.py` (Python 3, standard library only) reads a WAV file of
+the FM discriminator output, as an SDR program records it in NFM mode
+(de-emphasis off, 5 kHz of audio bandwidth or more), and prints every frame:
+
+```
+    0.37 s  F4ABC  INVITE session 5a17 seq   1  seed c0ffee42 game v1 tag BAL0.2
+    1.13 s  F1XYZ  JOIN   session 5a17 seq   1  seed c0ffee42 game v1 tag BAL0.2
+    1.91 s  F4ABC  ACK    session 5a17 seq   2  acks seq 1 (JOIN)
+    2.46 s  F4ABC  SHOT   session 5a17 seq   3  turn 0 angle 45 power 60 hash 1694
+```
+
+The BK4819's bit order and byte order on the air, and the polarity an SDR
+gives, are not documented: the decoder tries every combination and keeps the
+one whose frame CRC checks (`--bits` shows which). `tests/fsk_wav.py` tests it
+on synthetic recordings of every combination; it has not met a real one yet.
+
 
 ### Channel use
 

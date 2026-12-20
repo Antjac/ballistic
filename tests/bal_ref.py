@@ -134,7 +134,7 @@ class Game:
 
 
 # ---- frames ----
-FRAME_LEN, MAGIC, PROTO_VER = 24, 0xBA, 1
+FRAME_LEN, MAGIC, PROTO_VER = 24, 0xBA, 2
 T_INVITE, T_JOIN, T_SHOT, T_ACK, T_BYE = 1, 2, 3, 4, 5
 
 
@@ -145,7 +145,7 @@ def frame(ftype, session, seq, call, payload=b""):
     f[2:4] = session.to_bytes(2, "little")
     f[4] = seq & 0xFF
     f[5:11] = call.encode("ascii").ljust(6, b"\0")[:6]
-    f[11:11 + len(payload)] = payload
+    f[11:22] = bytes(payload).ljust(11, b"\x55")    # padded with 0x55
     f[22:24] = crc16(f[:22]).to_bytes(2, "little")
     return bytes(f)
 
