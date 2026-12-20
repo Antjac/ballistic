@@ -55,7 +55,9 @@ struct globals {
     bool running, dirty, radio, pending, lost, denied, desync, invited;
     uint8_t angle[2], power[2];
     uint16_t session;
-    uint32_t seed, deadline, invite_at;
+    uint32_t deadline, invite_at, seed;
+    uint8_t version;                     /* = BAL_GAME_VERSION: with seed, the
+                                            INVITE payload (little endian)  */
     const app_api_t *api;
     bal_game_t *gm;                      /* on app_main's stack */
     bal_shot_t shot;
@@ -85,7 +87,7 @@ static bool reached(uint32_t t) { return (int32_t)(A->ticks_ms() - t) >= 0; }
 
 static void bk_seq(uint16_t offset, uint16_t len)
 {
-    uint16_t seq[SEQ_RX_LEN / 2u];
+    uint16_t seq[SEQ_ARM_LEN / 2u];
     A->asset_read(offset, seq, len);
     for (const uint16_t *w = seq; w < seq + len / 2u; w += 2) {
         if (w[0] == SEQ_DELAY) A->delay_ms(w[1]);
@@ -93,15 +95,16 @@ static void bk_seq(uint16_t offset, uint16_t len)
     }
 }
 #define SEQ(name) bk_seq(name, name##_LEN)
-_Static_assert(SEQ_SETUP_LEN <= SEQ_RX_LEN && SEQ_TX_END_LEN <= SEQ_RX_LEN,
+_Static_assert(offsetof(struct globals, version) == offsetof(struct globals, seed) + 4u,
+               "INVITE payload: seed then version");
+_Static_assert(SEQ_SETUP_LEN <= SEQ_ARM_LEN && SEQ_TX_END_LEN <= SEQ_ARM_LEN,
                "bk_seq buffer too small");
 
 static void rx_arm(void)
 {
     g.rx_index = 0;
     g.radio = true;
-    SEQ(SEQ_SETUP);
-    SEQ(SEQ_RX);
+    SEQ(SEQ_ARM);
 }
 
 static void radio_off(void)
@@ -200,8 +203,7 @@ static uint8_t receive(void)
     if (g.rx_index < FRAME_WORDS)
         return 0;
     const bool crc_ok = !(A->bk_read(REG_0B) & 0x0010u);
-    g.rx_index = 0;
-    SEQ(SEQ_RX);
+    rx_arm();
     const uint8_t type = crc_ok ? bal_frame_open(g.rx) : 0u;
     uint16_t session;
     copy(&session, g.rx + BAL_O_SESSION, 2u);
@@ -328,6 +330,9 @@ static void draw_tank(uint8_t i)
     if (g.gm->hp[i])                                   /* barrel */
         line(tx, ty - 4, tx + ((5 * bal_sin_q14(a + 90)) >> 14),
              ty - 4 - ((5 * bal_sin_q14(a)) >> 14));
+    if (i == shooter() && g.state != ST_OVER)          /* shooter: a  */
+        for (int32_t k = 0; k < 3; k++)                /* small arrow */
+            line(tx - 2 + k, ty - 13 + k, tx + 2 - k, ty - 13 + k);
 }
 
 /* tag (if any), the number, a space. */
@@ -339,40 +344,46 @@ static char *field(char *o, char tag, uint32_t v)
     return o;
 }
 
-/* Status line "85 *A45 P60 W<3  100": hit points, the shooter's aim and
- * power (* on its side), the wind. */
+/* Hit-point gauge in the status line: 27 columns from s, in direction step,
+ * an outline filled over hp / 4 columns. */
+static void bar(uint8_t *s, int32_t step, uint8_t hp)
+{
+    const uint8_t fill = hp >> 2;
+    for (uint8_t i = 0; i < 27u; i++, s += step)
+        *s |= (i <= fill || i == 26u) ? 0x7Eu : 0x42u;
+}
+
+/* Status line: the two hit-point gauges at the edges, the shooter's angle
+ * and power, and a wind arrow (4 px per unit, head downwind; a dot if calm). */
 static void draw_status(void)
 {
-    char s[32], *o;
+    char s[16], *o;
     const uint8_t who = shooter();
-    const int8_t w = g.gm->wind;
-    o = field(s, 0, g.gm->hp[0]);
-    *o++ = who ? ' ' : '*';
-    o = field(o, 'A', g.angle[who]);
+    const int32_t w = g.gm->wind, step = w < 0 ? -1 : 1;
+    const uint32_t n = w ? 4u * (uint32_t)(w * step) + 2u : 0u;
+    uint8_t *p = A->status_line;
+
+    bar(p, 1, g.gm->hp[0]);
+    bar(p + 127, -1, g.gm->hp[1]);
+    p += 80 - step * (int32_t)(n >> 1);
+    for (uint32_t i = 0; i <= n; i++, p += step) {
+        const uint32_t d = n - i;                       /* distance to the tip */
+        /* the head: rows 3-4 at the tip, then 2-5, then 1-6 */
+        *p |= d < 3u ? (uint8_t)(((4u << (2u * d)) - 1u) << (3u - d)) & 0x7Eu : 0x18u;
+    }
+    o = field(s, 'A', g.angle[who]);
     o = field(o, 'P', g.power[who]);
-    *o++ = 'W';
-    o = field(o, w < 0 ? '<' : '>', (uint32_t)(w < 0 ? -w : w));
-    *o++ = who ? '*' : ' ';
-    o = field(o, 0, g.gm->hp[1]);
     o[-1] = 0;
-    A->print_tiny(s, 0, 1, true, true);
+    A->print_tiny(s, 30, 1, true, true);
 }
 
 static uint8_t draw_game(void)
 {
-    for (uint8_t x = 0; x < BAL_W; x++) {              /* the ground, dithered */
-        const uint8_t top = g.gm->ground[x];
-        const uint8_t pattern = (x & 1u) ? 0xAAu : 0x55u;
-        for (uint8_t l = 0; l < 7u; l++) {
-            const uint8_t y0 = (uint8_t)(l * 8u);
-            if (top >= y0 + 8u) continue;
-            uint8_t m = 0xFFu, edge = 0;
-            if (top >= y0) {
-                m = (uint8_t)(0xFFu << (top - y0));
-                edge = (uint8_t)(1u << (top - y0));
-            }
-            A->fb[l][x] = (uint8_t)((m & pattern) | edge);
-        }
+    for (uint32_t x = 0; x < BAL_W; x++) {             /* the ground: solid */
+        const uint32_t top = g.gm->ground[x];           /* crest, dithered   */
+        for (uint32_t y = top; y < BAL_H; y++)          /* body              */
+            if (y == top || !((x ^ y) & 1u))
+                A->fb[y >> 3][x] |= (uint8_t)(1u << (y & 7u));
     }
     draw_tank(0);
     draw_tank(1);
@@ -446,7 +457,7 @@ static void menu_key(uint8_t key)
             g.seed = A->rand32();
             start_game(MODE_LOCAL);
         } else if (key == APP_KEY_2 || key == APP_KEY_3) {
-            if (g.call[0] == ' ') { g.msg = MSG_NO_CALL; return; }
+            if (!g.call[0]) { g.msg = MSG_NO_CALL; return; }
             rx_arm();
             g.invited = false;
             g.session = (uint16_t)A->rand32();
@@ -469,8 +480,8 @@ static void key(uint8_t k, bool repeat)
             g.state = ST_MENU;
             return;
         }
-        if (k == APP_KEY_EXIT) {
-            if (g.state <= ST_MENU) g.running = false;
+        if (k == APP_KEY_EXIT || (k == APP_KEY_MENU && g.state == ST_OVER)) {
+            if (g.state <= ST_MENU) g.running = false;   /* EXIT from the menu */
             if (g.radio && g.state > ST_JOINING && g.state != ST_OVER)
                 send(BAL_T_BYE, NULL, 0, false);
             radio_off();
@@ -479,11 +490,6 @@ static void key(uint8_t k, bool repeat)
         }
         if (k == APP_KEY_MENU && g.lost) { resend(); return; }
         if (g.state <= ST_JOINING) { menu_key(k); return; }
-        if (k == APP_KEY_MENU && g.state == ST_OVER) {
-            radio_off();
-            g.state = ST_MENU;
-            return;
-        }
         if ((k == APP_KEY_MENU || k == APP_KEY_PTT) && g.state == ST_AIM) {
             if (g.mode != MODE_LOCAL) {
                 const uint16_t h = bal_hash(g.gm);
@@ -536,13 +542,10 @@ void app_main(const app_api_t *api)
     A = api;
     g.gm = &game;
     g.running = g.dirty = true;
+    g.version = BAL_GAME_VERSION;
     g.held = A->get_key();               /* the launch key may still be down */
     g.msg = MSG_NONE;
-    A->boot_callsign(g.call, sizeof g.call);
-    for (uint8_t i = 0, end = 0; i < BAL_CALL_LEN; i++) {   /* space padded */
-        end |= !g.call[i];
-        if (end) g.call[i] = ' ';
-    }
+    A->boot_callsign(g.call, sizeof g.call);  /* NUL padded: g starts zeroed */
     A->backlight_on();
 
     uint8_t frame = 0;
@@ -557,10 +560,7 @@ void app_main(const app_api_t *api)
                 g.dirty = true;
             }
             if (g.state == ST_HOSTING && reached(g.invite_at)) {
-                uint8_t p[5];
-                copy(p, &g.seed, 4u);
-                p[4] = BAL_GAME_VERSION;
-                send(BAL_T_INVITE, p, 5u, false);
+                send(BAL_T_INVITE, &g.seed, 5u, false);
                 g.invite_at = later(INVITE_MS);
             }
         }

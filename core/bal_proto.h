@@ -7,7 +7,7 @@
  *   1      (protocol version << 4) | type
  *   2..3   session id (chosen at random by the host)
  *   4      sequence number of the sender (wraps)
- *   5..10  sender callsign, ASCII, space padded (station identification)
+ *   5..10  sender callsign, ASCII, NUL padded (station identification)
  *   11..21 payload, zero padded
  *   22..23 CRC-16/CCITT-FALSE of bytes 0..21
  *

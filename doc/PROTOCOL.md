@@ -126,7 +126,7 @@ Every frame is 24 bytes long. Multi-byte fields are little endian.
 | 1 | `(PROTO_VER << 4) \| type` |
 | 2–3 | session id (picked at random by the host) |
 | 4 | sender's sequence number (wraps from 255 to 0) |
-| 5–10 | sender's callsign, ASCII, space padded |
+| 5–10 | sender's callsign, ASCII, padded with NUL bytes (0x00) |
 | 11–21 | payload, zero padded |
 | 22–23 | CRC-16/CCITT-FALSE of bytes 0–21 |
 

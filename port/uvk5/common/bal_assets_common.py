@@ -16,15 +16,18 @@ def add_fsk_sequences(a):
         (0x30, 0x0000),             # BK4819_Idle
     ]
     seq("SEQ_RESET", RESET)
-    seq("SEQ_SETUP", [              # BK4819_SetupAircopy + BK4819_ResetFSK
+    SETUP = [                       # BK4819_SetupAircopy
         (0x70, 0x00C3),             # enable Tone2, tuning gain 48
         (0x72, 0x3065),             # Tone2 baudrate 1200
         (0x58, 0x00C1),             # FSK enable, 1.2K RX bandwidth, TX/RX FSK 1.2K
         (0x5C, 0x5665),             # enable CRC
         (0x5D, (24 - 1) << 8),      # FSK data length 24 bytes (BAL_FRAME_LEN)
         (0x5E, 0x3204),
-    ] + RESET)
-    seq("SEQ_RX", RESET + [         # BK4819_PrepareFSKReceive
+    ]
+    seq("SEQ_SETUP", SETUP + RESET) # before a transmission
+    # SETUP, then BK4819_ResetFSK + BK4819_PrepareFSKReceive: (re)arm the
+    # receiver, after a transmission, a tone or a received frame.
+    seq("SEQ_ARM", SETUP + RESET + [
         (0x02, 0x0000),
         (0x3F, 0x0000),
         (0x37, 0x9F1F),             # BK4819_RX_TurnOn

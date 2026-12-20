@@ -23,12 +23,13 @@ doc/PROTOCOL.md       normative specification (rules, physics, frames)
 tests/                Python reference and agreement test against the C core
 tools/build_uvk5.sh   builds the app with the firmware's Docker toolchain
 tools/size_report.sh  per-function and total size of the app
+tools/render_preview.py  renders in-game screens (doc/preview.png) as the app draws them
 ```
 
 ### Memory budget
 
 An overlay app has **4 KiB of RAM for its code, data and variables**, however
-much flash is available. Ballistic takes **3976 bytes (97 %)**, leaving 120
+much flash is available. Ballistic takes **4028 bytes (98 %)**, leaving 68
 bytes. What makes it fit:
 
 - the game state (~140 B) is on the stack, not in the overlay;
@@ -79,16 +80,22 @@ overlay API level 3 or later.
 | `MENU` | after `LINK LOST`: send again; at the end of a game: back to the menu |
 | `EXIT` | quit (over the air, tells the opponent with a BYE) |
 
-The status line reads `85 *A45 P60 W<3  100`: player 1's hit points, the
-shooter's angle and power (the shooter is marked `*`), the wind (direction and
-strength), player 2's hit points.
+On screen:
+
+- **hit points**: a gauge at each end of the status line, player 1 on the left,
+  player 2 on the right (it empties towards the edge);
+- **wind**: the arrow in the middle points downwind, 4 px longer per unit of
+  strength (−5..+5); a dot means no wind;
+- **aim**: `A45 P60` is the shooter's angle and power;
+- **turn**: a small arrow above the tank whose turn it is.
 
 ## Status
 
 - [x] Portable core, determinism checked (C and Python, 7 games, 338
   identical lines)
-- [x] A single app within the 4 KiB budget (3976 bytes, 120 to spare)
+- [x] A single app within the 4 KiB budget (4028 bytes, 68 to spare)
 - [x] Title screen
+- [x] Graphic HUD: hit-point gauges, wind arrow, turn marker
 - [ ] **On-air test**: local game, then a game between two UV-K5
 - [ ] Tune the radio timings (ACK, repeats) from the tests
 - [ ] PC port (Python reference, with an AX.25/AFSK link or a UV-K5 as USB

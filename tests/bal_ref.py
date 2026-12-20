@@ -144,7 +144,7 @@ def frame(ftype, session, seq, call, payload=b""):
     f[1] = (PROTO_VER << 4) | ftype
     f[2:4] = session.to_bytes(2, "little")
     f[4] = seq & 0xFF
-    f[5:11] = call.encode("ascii").ljust(6)[:6]
+    f[5:11] = call.encode("ascii").ljust(6, b"\0")[:6]
     f[11:11 + len(payload)] = payload
     f[22:24] = crc16(f[:22]).to_bytes(2, "little")
     return bytes(f)
