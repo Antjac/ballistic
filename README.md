@@ -29,7 +29,7 @@ tools/render_preview.py  renders in-game screens (doc/preview.png) as the app dr
 ### Memory budget
 
 An overlay app has **4 KiB of RAM for its code, data and variables**, however
-much flash is available. Ballistic takes **4028 bytes (98 %)**, leaving 68
+much flash is available. Ballistic takes **4060 bytes (99 %)**, leaving 36
 bytes. What makes it fit:
 
 - the game state (~140 B) is on the stack, not in the overlay;
@@ -68,7 +68,8 @@ overlay API level 3 or later.
 3. F then 7, pick **Ballistic**: the title screen shows, any key opens the
    menu (EXIT quits), then:
    - `1 LOCAL 2 PLAYERS`: local game (two players on the same radio);
-   - `2 HOST GAME`: host (sends an INVITE about every 3 s);
+   - `2 HOST GAME`: host (sends an INVITE about every 5 s, and gives up after
+     2 minutes with `NO PLAYER FOUND`);
    - `3 JOIN GAME`: join (waits for an INVITE, then `MENU` joins the host
      shown).
 
@@ -93,13 +94,26 @@ On screen:
 
 - [x] Portable core, determinism checked (C and Python, 7 games, 338
   identical lines)
-- [x] A single app within the 4 KiB budget (4028 bytes, 68 to spare)
+- [x] A single app within the 4 KiB budget (4060 bytes, 36 to spare)
 - [x] Title screen
 - [x] Graphic HUD: hit-point gauges, wind arrow, turn marker
 - [ ] **On-air test**: local game, then a game between two UV-K5
 - [ ] Tune the radio timings (ACK, repeats) from the tests
 - [ ] PC port (Python reference, with an AX.25/AFSK link or a UV-K5 as USB
   modem)
+
+## Amateur radio use
+
+Ballistic transmits, so it is for licensed radio amateurs, each with their own
+callsign (the one in the firmware's boot message, sent in every frame). Check
+your country's rules before playing on the air. Points worth knowing:
+
+- frames are not encrypted and the protocol is public (`doc/PROTOCOL.md`); the
+  chip's fixed, keyless scrambler is described there;
+- pick a free frequency in a data segment of your band plan, away from APRS,
+  repeaters and calling frequencies, and listen before hosting;
+- hosting stops on its own after 2 minutes;
+- your logbook rules apply to these contacts too.
 
 ## License
 

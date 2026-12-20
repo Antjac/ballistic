@@ -130,12 +130,14 @@ Every frame is 24 bytes long. Multi-byte fields are little endian.
 | 11–21 | payload, zero padded |
 | 22–23 | CRC-16/CCITT-FALSE of bytes 0–21 |
 
-Frames are sent **in the clear**: no encryption, no obfuscation, and the
-callsign is in every frame (amateur radio rules).
+Frames are sent **in the clear**: no encryption, no key, and the callsign is
+in every frame (amateur radio rules). The UV-K5 physical layer whitens the bits
+on the air with the BK4819's fixed scrambler (see section 5): that is line
+coding, not secrecy.
 
 | Type | Name | Payload | Reliable |
 |---|---|---|---|
-| 1 | INVITE | seed u32, GAME_VERSION u8 | no, repeated every 3 to 4 s |
+| 1 | INVITE | seed u32, GAME_VERSION u8 | no, repeated every 5 to 5.5 s, 24 times at most (~2 min) |
 | 2 | JOIN | — (session = the INVITE's) | yes |
 | 3 | SHOT | turn u8, angle u8, power u8, hash u16 (state **before** the shot) | yes |
 | 4 | ACK | acknowledged seq u8, acknowledged type u8 | no |
@@ -188,8 +190,65 @@ The protocol does not depend on the medium: a physical layer only has to carry
   REG_72 `0x3065`, hardware CRC on, 7-byte preamble, 4-byte sync word) and a
   24-byte packet (REG_5D `0x1700`). The FIFO takes 16-bit words,
   `byte[2i] | byte[2i+1] << 8`. Every BK4819 or BK4829 based terminal is
-  compatible.
+  compatible. See [On the air](#6-on-the-air) for what an SDR receives.
 - **Options for other terminals**:
   - the 24 bytes in the information field of an AX.25 UI frame (AFSK 1200,
     Bell 202), to go through Direwolf, a sound card or a TNC;
   - a UV-K5 acting as a USB modem (the overlay apps' serial API).
+
+## 6. On the air
+
+What a receiver sees on the UV-K5 physical layer, in transmission order:
+
+| Part | Length | Notes |
+|---|---|---|
+| preamble | 7 bytes | `0xAA`/`0x55` alternating (REG_59 bits 7–4 = 6) |
+| sync word | 4 bytes | REG_59 bit 3 = 4-byte sync |
+| data | 24 bytes | the Ballistic frame (section 2), scrambled |
+| CRC | 2 bytes | added and checked by the BK4819 (REG_5C `0x5665`) |
+
+About 37 bytes, so roughly 0.25 s at 1200 bauds, plus the transmitter's
+start-up and tail delays.
+
+### Scrambling
+
+Ballistic keeps the BEAM/AirCopy modem settings, and those turn the BK4819
+**FSK scrambler** on in both directions: REG_59 = `0x2868` to transmit
+(bit 13 scramble, bit 11 TX enable) and `0x3068` to receive (bit 13 scramble,
+bit 12 RX enable). The firmware's own driver labels bit 13 "Enable FSK
+Scramble".
+
+- It is a **fixed** transformation done by the chip, with **no key**: two
+  radios with the same settings descramble each other, and nothing is hidden
+  from any other BK4819 radio. Its purpose is to whiten the bit stream (avoid
+  long runs of identical bits) so the receiver keeps bit timing.
+- Beken does not publish the scrambler's polynomial, as far as we know. A
+  generic FSK decoder (an SDR with minimodem, GNU Radio, etc.) therefore sees
+  the preamble and sync word in the clear but the 24 data bytes **whitened**,
+  until the scrambler is identified. Any UV-K5 or UV-K1 running Ballistic, or a
+  BK4819 configured as above, reads the frames in the clear.
+- The frame format, the CRC and this physical layer are all published here,
+  so the transmissions remain documented and decodable: the scrambler is not
+  used to obscure their meaning.
+
+Turning the scrambler off (bit 13 = 0 on both sides) would make the data bytes
+readable by any 1200-baud FSK decoder. Both players would need the same
+setting, so that change would come with a new `PROTO_VER`.
+
+### Sync word
+
+The app does not program the sync word registers (REG_5A, REG_5B): like BEAM
+and AirCopy, it uses whatever value the BK4819 holds. That value is the same on
+two radios running the same firmware, but the firmware's MDC roger beep writes
+`55 55 55 AA` into them. If two radios disagree on the sync word, they do not
+hear each other; restarting both radios is a workaround until the app sets the
+sync word itself.
+
+### Channel use
+
+- A host sends an INVITE every 5 to 5.5 s and gives up after 24 of them, about
+  2 minutes (the menu then shows `NO PLAYER FOUND`). A transmitter duty cycle
+  of about 6 % while hosting.
+- Searching for a game is receive only.
+- During a match a radio only transmits its own shot (up to 6 tries), the
+  ACKs and a BYE.

@@ -1,8 +1,8 @@
 /* Ballistic - two-player artillery game over the air.  UV-K5 v3 / UV-K1
  * overlay app for the F4HWN firmware (Labs edition, overlay ABI 1, API 3).
  *
- * Menu: 1 local match (two players, this radio), 2 host (INVITE every ~3 s
- * on the current VFO), 3 join (MENU joins the host shown).
+ * Menu: 1 local match (two players, this radio), 2 host (INVITE every ~5 s
+ * on the current VFO, for 2 minutes at most), 3 join (MENU joins the host shown).
  * Match: 4 / 6 turn the barrel left / right, UP / DOWN power, MENU or PTT
  * fire, EXIT quit.  After a match MENU goes back to the menu.
  *
@@ -26,7 +26,8 @@
 #include "bal_proto.c"
 
 #define TICK_MS       10u
-#define INVITE_MS     3000u
+#define INVITE_MS     5000u     /* + 0..511 ms of jitter                    */
+#define INVITES       24u       /* then give up hosting: ~2 min on the air  */
 #define ACK_WAIT_MS   1400u     /* + 0..511 ms of jitter                    */
 #define ACK_DELAY_MS  150u      /* let the sender get back to RX first      */
 #define TRIES         6u
@@ -43,6 +44,7 @@ enum {      /* T_MSG entries, see gen_assets.py */
     MSG_PRESS, MSG_LOCAL, MSG_HOST, MSG_JOIN, MSG_WAITING, MSG_SEARCH,
     MSG_JOIN_KEY, MSG_CONNECTING, MSG_REMOTE, MSG_WIN, MSG_LOSE, MSG_DRAW,
     MSG_P1, MSG_P2, MSG_LOST, MSG_TX_DENIED, MSG_NO_CALL, MSG_BYE, MSG_DESYNC,
+    MSG_NO_PLAYER,
     MSG_NONE = 0xFF,
 };
 /* Menu states first: draw() and key() test state <= ST_JOINING. */
@@ -51,7 +53,7 @@ enum { MODE_LOCAL, MODE_HOST, MODE_GUEST };
 
 struct globals {
     uint8_t state, mode, me, held, msg, repeat, boom, blink;
-    uint8_t rx_index, seq, pend_seq, tries;
+    uint8_t rx_index, seq, pend_seq, tries, invites;
     bool running, dirty, radio, pending, lost, denied, desync, invited;
     uint8_t angle[2], power[2];
     uint16_t session;
@@ -463,6 +465,7 @@ static void menu_key(uint8_t key)
             g.session = (uint16_t)A->rand32();
             g.seed = A->rand32();
             g.invite_at = 0;
+            g.invites = 0;
             g.state = key == APP_KEY_2 ? ST_HOSTING : ST_SEARCH;
         }
     } else if (key == APP_KEY_MENU && g.state == ST_SEARCH && g.invited) {
@@ -560,8 +563,15 @@ void app_main(const app_api_t *api)
                 g.dirty = true;
             }
             if (g.state == ST_HOSTING && reached(g.invite_at)) {
-                send(BAL_T_INVITE, &g.seed, 5u, false);
-                g.invite_at = later(INVITE_MS);
+                if (++g.invites > INVITES) {     /* nobody came: stop sending */
+                    radio_off();
+                    g.state = ST_MENU;
+                    g.msg = MSG_NO_PLAYER;
+                } else {
+                    send(BAL_T_INVITE, &g.seed, 5u, false);
+                    g.invite_at = later(INVITE_MS);
+                }
+                g.dirty = true;
             }
         }
         if (g.state == ST_TITLE && !(++frame & 63u)) {   /* blink, ~0.6 s */

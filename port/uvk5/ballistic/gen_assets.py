@@ -32,6 +32,7 @@ a.table("T_MSG", [            # indexed by the MSG_* enum of ballistic_app.c
     "NO CALLSIGN",            # MSG_NO_CALL
     "OPPONENT LEFT",          # MSG_BYE
     "DESYNC !",               # MSG_DESYNC
+    "NO PLAYER FOUND",        # MSG_NO_PLAYER
 ])
 add_fsk_sequences(a)
 add_title(a)
