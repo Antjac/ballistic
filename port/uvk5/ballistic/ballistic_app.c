@@ -48,7 +48,10 @@ enum {      /* T_MSG entries, see gen_assets.py */
     MSG_NO_PLAYER,
     MSG_NONE = 0xFF,
 };
-/* Menu states first: draw() and key() test state <= ST_JOINING. */
+/* The ORDER of these states is part of the logic, to save code: tests such as
+ * state <= ST_JOINING (menu and link set-up, the game state is not valid yet),
+ * state > ST_JOINING (a match is on) and state >= ST_FLY (animating) rely on
+ * it.  A new state must be inserted in the group it belongs to. */
 enum { ST_TITLE, ST_MENU, ST_HOSTING, ST_SEARCH, ST_JOINING, ST_AIM, ST_REMOTE, ST_OVER, ST_FLY, ST_BOOM };
 enum { MODE_LOCAL, MODE_HOST, MODE_GUEST };
 
@@ -72,10 +75,12 @@ static struct globals g;
 #define A (g.api)
 
 /* ---- freestanding run-time: division through the resident helpers ---- */
+#ifdef __arm__                  /* not in the host simulator (tests/sim/) */
 uint64_t __aeabi_idivmod(int32_t n, int32_t d) { return A->idivmod(n, d); }
 uint64_t __aeabi_idiv(int32_t n, int32_t d) __attribute__((alias("__aeabi_idivmod")));
 uint64_t __aeabi_uidivmod(uint32_t n, uint32_t d) { return A->uidivmod(n, d); }
 uint64_t __aeabi_uidiv(uint32_t n, uint32_t d) __attribute__((alias("__aeabi_uidivmod")));
+#endif
 
 static void copy(void *dst, const void *src, uint8_t n)
 {
@@ -476,13 +481,15 @@ static void menu_key(uint8_t key)
 
 static void key(uint8_t k, bool repeat)
 {
-    const uint8_t who = shooter();
     if (!repeat) {
         g.msg = MSG_NONE;
         if (g.state == ST_TITLE && k != APP_KEY_EXIT) {
             g.state = ST_MENU;
             return;
         }
+        /* LINK LOST: MENU resends, on the result screen too (our winning
+         * shot may not have reached the other radio yet); EXIT leaves. */
+        if (k == APP_KEY_MENU && g.lost) { resend(); return; }
         if (k == APP_KEY_EXIT || (k == APP_KEY_MENU && g.state == ST_OVER)) {
             if (g.state <= ST_MENU) g.running = false;   /* EXIT from the menu */
             if (g.radio && g.state > ST_JOINING && g.state != ST_OVER)
@@ -491,22 +498,21 @@ static void key(uint8_t k, bool repeat)
             g.state = ST_MENU;
             return;
         }
-        if (k == APP_KEY_MENU && g.lost) { resend(); return; }
         if (g.state <= ST_JOINING) { menu_key(k); return; }
-        if ((k == APP_KEY_MENU || k == APP_KEY_PTT) && g.state == ST_AIM) {
-            if (g.mode != MODE_LOCAL) {
-                const uint16_t h = bal_hash(g.gm);
-                const uint8_t p[5] = { g.gm->turn, g.angle[who], g.power[who],
-                                       (uint8_t)h, (uint8_t)(h >> 8) };
-                send(BAL_T_SHOT, p, 5u, true);
-            }
-            fire(g.angle[who], g.power[who]);
-            return;
-        }
     }
-    if (g.state != ST_AIM)
+    if (g.state != ST_AIM)          /* the game state is only valid from here */
         return;
+    const uint8_t who = shooter();
     uint8_t *a = &g.angle[who], *pw = &g.power[who];
+    if (!repeat && (k == APP_KEY_MENU || k == APP_KEY_PTT)) {
+        if (g.mode != MODE_LOCAL) {
+            const uint16_t h = bal_hash(g.gm);
+            const uint8_t p[5] = { g.gm->turn, *a, *pw, (uint8_t)h, (uint8_t)(h >> 8) };
+            send(BAL_T_SHOT, p, 5u, true);
+        }
+        fire(*a, *pw);
+        return;
+    }
     const int8_t d = A->nav_dir(k);
     if (k == APP_KEY_4 && *a < 180u) ++*a;
     else if (k == APP_KEY_6 && *a) --*a;

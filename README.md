@@ -24,6 +24,7 @@ port/uvk5/
   common/             generator of the FSK register sequences (assets)
 doc/PROTOCOL.md       normative specification (rules, physics, frames)
 tests/                Python reference and agreement test against the C core
+  sim/                two-radio simulator: the real app, twice, over a lossy channel
 tools/build_uvk5.sh   builds the app with the firmware's Docker toolchain
 tools/size_report.sh  per-function and total size of the app
 tools/render_preview.py  renders in-game screens (doc/preview.png) as the app draws them
@@ -32,7 +33,7 @@ tools/render_preview.py  renders in-game screens (doc/preview.png) as the app dr
 ### Memory budget
 
 An overlay app has **4 KiB of RAM for its code, data and variables**, however
-much flash is available. Ballistic takes **4064 bytes (99 %)**, leaving 32
+much flash is available. Ballistic takes **4056 bytes (99 %)**, leaving 40
 bytes. What makes it fit:
 
 - the game state (~140 B) is on the stack, not in the overlay;
@@ -54,7 +55,32 @@ put it elsewhere).
 ```bash
 tools/build_uvk5.sh      # → dist/Ballistic.app
 tests/run_tests.sh       # C core against the Python reference
+tests/run_sim.sh         # two-radio simulator (-v [loss crc seed]: one match, traced)
 ```
+
+### Two-radio simulator
+
+`tests/run_sim.sh` compiles the real `ballistic_app.c` twice for the PC and
+runs the two copies against a mock of the firmware API, in virtual time. The
+mock BK4819 sends each 24-byte frame over a half-duplex channel: a radio that
+is transmitting, playing a tone or re-arming its receiver misses the frame, and
+the channel drops or corrupts frames at random. A bot plays each radio (menus,
+aiming with the core, firing, MENU after `LINK LOST`). It checks:
+
+- 150 full matches from a clean channel up to 40 % frame loss with 5 % CRC
+  errors: both radios end with the same game state and a winner, no `DESYNC`,
+  and the firmware's sync word is restored on exit;
+- hosting alone stops after 24 INVITEs; a guest arriving after 100 s still
+  joins; EXIT in a match shows `OPPONENT LEFT` on the other radio; a radio
+  that goes silent while the other waits for an ACK gives `LINK LOST`.
+
+Known limit: a radio waiting for the opponent's shot has no timeout. If the
+other radio disappears during its own turn, `OPPONENT TURN` stays on screen
+until EXIT.
+
+What it does not model: the real BK4819 timings and modem, the radio
+channel itself (fading, interference), the firmware's own tasks. It tests the
+app's link logic, not the radio.
 
 ## Installing
 

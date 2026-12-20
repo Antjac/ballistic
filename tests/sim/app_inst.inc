@@ -1,0 +1,53 @@
+/* One instance of the real app for the host simulator: included by app_a.c
+ * and app_b.c with SIM_ID set to a or b.  Everything in ballistic_app.c is
+ * static except app_main (renamed here) and the core functions, which are
+ * pure and identical in both copies (linked with --allow-multiple-definition).
+ */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+/* app_api.h checks its layout for a 32-bit target: skip those checks on a
+ * 64-bit host (the mock fills the table by field name, so layout is moot). */
+#define _Static_assert(...) struct sim_no_static_assert
+#include "app_api.h"
+#undef _Static_assert
+
+#define SIM_CAT_(a, b) a##b
+#define SIM_CAT(a, b) SIM_CAT_(a, b)
+#define app_main SIM_CAT(app_main_, SIM_ID)
+#include "ballistic_app.c"
+#undef app_main
+
+#include "sim.h"
+
+_Static_assert((int)ST_AIM == (int)SIM_ST_AIM && (int)ST_OVER == (int)SIM_ST_OVER &&
+               (int)ST_BOOM == (int)SIM_ST_BOOM && (int)ST_SEARCH == (int)SIM_ST_SEARCH,
+               "sim.h state mirror out of date");
+
+/* A fresh launch: the loader hands the app a zeroed .bss. */
+void SIM_CAT(sim_reset_, SIM_ID)(void) { memset(&g, 0, sizeof g); }
+
+void SIM_CAT(sim_view_, SIM_ID)(sim_view_t *v)
+{
+    v->state = g.state;
+    v->mode = g.mode;
+    v->me = g.me;
+    v->msg = g.msg;
+    v->tries = g.tries;
+    v->invited = g.invited;
+    v->lost = g.lost;
+    v->desync = g.desync;
+    v->pending = g.pending;
+    v->radio = g.radio;
+    v->bye = g.msg == MSG_BYE;
+    v->no_player = g.msg == MSG_NO_PLAYER;
+    v->game_valid = g.state > ST_JOINING && g.gm;
+    if (v->game_valid) {
+        v->game = *g.gm;
+        v->shooter = shooter();
+        v->angle = g.angle[v->shooter];
+        v->power = g.power[v->shooter];
+    }
+}
