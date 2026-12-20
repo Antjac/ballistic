@@ -5,6 +5,9 @@ runs on the UV-K5 V3 and UV-K1 with the F4HWN firmware (Labs edition, overlay
 apps). The game core is portable, so the game can be brought to other
 terminals later.
 
+> **Not yet tested on a radio.** The app builds and its game logic passes the
+> tests, but it has not been run on a UV-K5 or played over the air yet.
+
 ![title screen](doc/title.png)
 
 ![in game](doc/preview.png)
@@ -89,18 +92,6 @@ On screen:
   strength (−5..+5); a dot means no wind;
 - **aim**: `A45 P60` is the shooter's angle and power;
 - **turn**: a small arrow above the tank whose turn it is.
-
-## Status
-
-- [x] Portable core, determinism checked (C and Python, 7 games, 338
-  identical lines)
-- [x] A single app within the 4 KiB budget (4060 bytes, 36 to spare)
-- [x] Title screen
-- [x] Graphic HUD: hit-point gauges, wind arrow, turn marker
-- [ ] **On-air test**: local game, then a game between two UV-K5
-- [ ] Tune the radio timings (ACK, repeats) from the tests
-- [ ] PC port (Python reference, with an AX.25/AFSK link or a UV-K5 as USB
-  modem)
 
 ## Amateur radio use
 
