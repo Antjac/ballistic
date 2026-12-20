@@ -5,8 +5,9 @@ runs on the UV-K5 V3 and UV-K1 with the F4HWN firmware (Labs edition, overlay
 apps). The game core is portable, so the game can be brought to other
 terminals later.
 
-> **Not yet tested on a radio.** The app builds and its game logic passes the
-> tests, but it has not been run on a UV-K5 or played over the air yet.
+> **Local play tested on a UV-K5; over-the-air play not tested yet.** The
+> two-radio mode passes the simulator, but has not been played between two
+> radios yet.
 
 ![title screen](doc/title.png)
 
