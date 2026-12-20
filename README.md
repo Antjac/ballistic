@@ -1,0 +1,101 @@
+# Ballistic
+
+A turn-based artillery game for two players, **networked over the air**. It
+runs on the UV-K5 V3 and UV-K1 with the F4HWN firmware (Labs edition, overlay
+apps). The game core is portable, so the game can be brought to other
+terminals later.
+
+![title screen](doc/title.png)
+
+![in game](doc/preview.png)
+
+## Layout
+
+```
+core/                 portable C99 core (no libc, integers only)
+  bal_core.[ch]       terrain, physics, explosions, state fingerprint
+  bal_proto.[ch]      24-byte frames (sealing/checking, CRC)
+port/uvk5/
+  ballistic/          the overlay app: menu, match making, game, FSK driver;
+                      title_art.py draws the title screen at build time
+  common/             generator of the FSK register sequences (assets)
+doc/PROTOCOL.md       normative specification (rules, physics, frames)
+tests/                Python reference and agreement test against the C core
+tools/build_uvk5.sh   builds the app with the firmware's Docker toolchain
+tools/size_report.sh  per-function and total size of the app
+```
+
+### Memory budget
+
+An overlay app has **4 KiB of RAM for its code, data and variables**, however
+much flash is available. Ballistic takes **3976 bytes (97 %)**, leaving 120
+bytes. What makes it fit:
+
+- the game state (~140 B) is on the stack, not in the overlay;
+- the title screen, texts and register sequences are in the assets (1522 B,
+  read on demand): the title is a 1 KiB bitmap copied straight to the screen;
+- the small fields of `bal_game_t` come before the terrain: in Thumb-1, a byte
+  can only be reached directly up to offset 31;
+- size-reducing compiler options (`build.sh`): `-fno-reorder-blocks
+  -fno-jump-tables -fno-move-loop-invariants -fno-tree-dominator-opts
+  -fno-tree-vrp -fno-tree-fre`, about −115 B;
+- `tools/size_report.sh [options]` prints the size of each function and the
+  final size, to measure every change.
+
+## Building
+
+Docker Desktop must be running, and the firmware cloned in `../fw` (set `FW` to
+put it elsewhere).
+
+```bash
+tools/build_uvk5.sh      # → dist/Ballistic.app
+tests/run_tests.sh       # C core against the Python reference
+```
+
+## Installing
+
+With [UV Studio](https://armel.github.io/uvstudio/): Community → Install a
+.app, then pick `dist/Ballistic.app`. The firmware must be F4HWN Labs with
+overlay API level 3 or later.
+
+## Playing
+
+1. Callsign: it must be on **line 1 of the boot message**. It is sent in every
+   frame. Without a callsign, only the local mode is available.
+2. Both radios on **the same frequency, in FM**. Pick an amateur band
+   frequency suitable for data, at low power.
+3. F then 7, pick **Ballistic**: the title screen shows, any key opens the
+   menu (EXIT quits), then:
+   - `1 LOCAL 2 PLAYERS`: local game (two players on the same radio);
+   - `2 HOST GAME`: host (sends an INVITE about every 3 s);
+   - `3 JOIN GAME`: join (waits for an INVITE, then `MENU` joins the host
+     shown).
+
+| Key | In game |
+|---|---|
+| `4` / `6` | turn the barrel left / right (hold to repeat) |
+| `UP` / `DOWN` | power + / − |
+| `MENU` or `PTT` | fire |
+| `MENU` | after `LINK LOST`: send again; at the end of a game: back to the menu |
+| `EXIT` | quit (over the air, tells the opponent with a BYE) |
+
+The status line reads `85 *A45 P60 W<3  100`: player 1's hit points, the
+shooter's angle and power (the shooter is marked `*`), the wind (direction and
+strength), player 2's hit points.
+
+## Status
+
+- [x] Portable core, determinism checked (C and Python, 7 games, 338
+  identical lines)
+- [x] A single app within the 4 KiB budget (3976 bytes, 120 to spare)
+- [x] Title screen
+- [ ] **On-air test**: local game, then a game between two UV-K5
+- [ ] Tune the radio timings (ACK, repeats) from the tests
+- [ ] PC port (Python reference, with an AX.25/AFSK link or a UV-K5 as USB
+  modem)
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). Parts are derived from the
+[F4HWN firmware](https://github.com/armel/uv-k1-k5v3-firmware-custom) by
+Armel F4HWN (Apache 2.0): see [NOTICE](NOTICE).

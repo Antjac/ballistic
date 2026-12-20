@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+# Ballistic assets: the texts (English, ASCII) and the BK4819 FSK
+# register sequences.
+#   ./gen_assets.py ballistic_assets.bin ballistic_assets.h
+import os, sys
+sys.dont_write_bytecode = True
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, ".."))
+sys.path.insert(0, here)
+from app_assets import Assets
+from bal_assets_common import add_fsk_sequences
+from title_art import add_title
+
+a = Assets("BALLISTIC")
+a.table("T_MSG", [            # indexed by the MSG_* enum of ballistic_app.c
+    "PRESS MENU",             # MSG_PRESS
+    "1 LOCAL 2 PLAYERS",      # MSG_LOCAL
+    "2 HOST GAME",            # MSG_HOST
+    "3 JOIN GAME",            # MSG_JOIN
+    "WAITING PLAYER..",       # MSG_WAITING
+    "SEARCHING GAME..",       # MSG_SEARCH
+    "MENU = JOIN",            # MSG_JOIN_KEY
+    "CONNECTING..",           # MSG_CONNECTING
+    "OPPONENT TURN",          # MSG_REMOTE
+    "YOU WIN !",              # MSG_WIN
+    "YOU LOSE",               # MSG_LOSE
+    "DRAW",                   # MSG_DRAW
+    "PLAYER 1 WINS",          # MSG_P1
+    "PLAYER 2 WINS",          # MSG_P2
+    "LINK LOST: MENU",        # MSG_LOST
+    "TX DENIED",              # MSG_TX_DENIED
+    "NO CALLSIGN",            # MSG_NO_CALL
+    "OPPONENT LEFT",          # MSG_BYE
+    "DESYNC !",               # MSG_DESYNC
+])
+add_fsk_sequences(a)
+add_title(a)
+a.main()

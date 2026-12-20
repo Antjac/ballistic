@@ -1,0 +1,16 @@
+Ballistic
+Copyright 2026 Antjac
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project builds against, and contains parts derived from, the F4HWN
+firmware for the UV-K1 / UV-K5 v3 (https://github.com/armel/uv-k1-k5v3-firmware-custom),
+Copyright 2026 Armel F4HWN, licensed under the Apache License, Version 2.0:
+  - port/uvk5/ballistic/build.sh and port/uvk5/common/app.ld, adapted from the
+    firmware's overlay app template (Snake app);
+  - the BK4819 FSK register sequences in port/uvk5/common/bal_assets_common.py
+    and the FSK send/receive routines in ballistic_app.c, adapted from the
+    firmware's BEAM app.
+The overlay app API (app_api.h), the asset and art helpers (app_assets.py,
+app_art.py) and the packer (pack_app.py) are the firmware's own and are not
+included here.
