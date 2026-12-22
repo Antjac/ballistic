@@ -205,6 +205,9 @@ The protocol does not depend on the medium: a physical layer only has to carry
   - the 24 bytes in the information field of an AX.25 UI frame (AFSK 1200,
     Bell 202), to go through Direwolf, a sound card or a TNC;
   - a UV-K5 acting as a USB modem (the overlay apps' serial API).
+- **USB serial (Ballistic USB, no radio)**: the 24-byte frames back to back on
+  the radio's USB-C serial port, nothing added. The receiver slides over the
+  bytes until the magic, the version and the CRC match.
 
 ## 6. On the air
 

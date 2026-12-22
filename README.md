@@ -27,8 +27,9 @@ doc/PROTOCOL.md       normative specification (rules, physics, frames)
 tests/                Python reference and agreement test against the C core,
                       decoder test on synthetic recordings (fsk_wav.py)
   sim/                two-radio simulator: the real app, twice, over a lossy channel
+tools/bal_player2.py  player 2 on a PC, for Ballistic USB (bot or keyboard)
 tools/bal_decode.py   decodes Ballistic frames from a recording (WAV, NFM)
-tools/build_uvk5.sh   builds the app with the firmware's Docker toolchain
+tools/build_uvk5.sh   builds the two apps (over the air, USB) with the firmware's Docker toolchain
 tools/size_report.sh  per-function and total size of the app
 tools/render_preview.py  renders in-game screens (doc/preview.png) as the app draws them
 ```
@@ -56,9 +57,10 @@ Docker Desktop must be running, and the firmware cloned in `../fw` (set `FW` to
 put it elsewhere).
 
 ```bash
-tools/build_uvk5.sh      # → dist/Ballistic.app
+tools/build_uvk5.sh      # → dist/Ballistic.app and dist/BallisticUSB.app
 tests/run_tests.sh       # C core against the Python reference, decoder test
 tests/run_sim.sh         # two-radio simulator (-v [loss crc seed]: one match, traced)
+tests/run_usb.sh         # Ballistic USB against tools/bal_player2.py
 ```
 
 ### Two-radio simulator
@@ -74,11 +76,11 @@ aiming with the core, firing, MENU after `LINK LOST`). It checks:
   errors: both radios end with the same game state and a winner, no `DESYNC`,
   and the firmware's sync word is restored on exit;
 - hosting alone stops after 24 INVITEs; a guest arriving after 100 s still
-  joins; EXIT in a match shows `OPPONENT LEFT` on the other radio; a radio
+  joins; EXIT in a match shows `<callsign> LEFT` on the other radio; a radio
   that goes silent while the other waits for an ACK gives `LINK LOST`.
 
 Known limit: a radio waiting for the opponent's shot has no timeout. If the
-other radio disappears during its own turn, `OPPONENT TURN` stays on screen
+other radio disappears during its own turn, `<callsign> TURN` stays on screen
 until EXIT.
 
 What it does not model: the real BK4819 timings and modem, the radio
@@ -121,6 +123,34 @@ On screen:
   strength (−5..+5); a dot means no wind;
 - **aim**: `A45 P60` is the shooter's angle and power;
 - **turn**: a small arrow above the tank whose turn it is.
+
+## Playing against a PC (USB)
+
+**Ballistic USB** (`dist/BallisticUSB.app`) is the same game, built from the
+same source, with its frames sent to the USB-C serial port instead of the
+modem: a PC plays the second radio, and **nothing is transmitted**. It tests
+the screens, the keys and the link logic on a real radio, not the modem or the
+radio channel.
+
+> Tested against the simulated radio (`tests/run_usb.sh`), not on a real one yet.
+
+It needs a radio whose USB-C port carries data (UV-K5 V3, UV-K1; on older
+UV-K5s it only charges) and a data cable.
+
+1. Install `dist/BallisticUSB.app` with UV Studio, then **close UV Studio**:
+   only one program can hold the port.
+2. `python -m pip install pyserial`, then `python tools/bal_player2.py` (it
+   finds the radio's port; `--port COM7` to choose it).
+3. On the radio, start **Ballistic USB**, then `2 HOST GAME` (the PC joins), or
+   `3 JOIN GAME` and `MENU` once `PC` shows (the PC hosts and shoots first).
+   A callsign is needed, as over the air.
+
+A bot plays by default (`--error 0` aims best, `--error 15` badly);
+`--manual` lets you play from the keyboard; `--loss 0.3` loses 30 % of the
+frames to exercise the repeats and `LINK LOST`; `-v` shows every frame.
+If the radio stops answering, the script keeps the match open and repeats its
+shot until the radio answers or starts another match.
+`NO PC ON USB` on the radio means the script is not running.
 
 ## Amateur radio use
 

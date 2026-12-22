@@ -13,6 +13,10 @@
  * INVITE and JOIN carry APP_TAG ("BAL" + version, set by build.sh); JOIN and
  * SHOT repeated until acknowledged.  See doc/PROTOCOL.md.
  *
+ * With BAL_USB defined ("Ballistic USB"), the same frames go through the USB-C
+ * serial port instead of the modem, to a player 2 on a PC
+ * (tools/bal_player2.py): nothing is transmitted on the air.
+ *
  * Everything must fit the 4 KiB overlay (code + data + bss): the state lives
  * in one struct (one base address for Thumb-1 code) and the game state on
  * app_main's stack.
@@ -44,7 +48,7 @@
 
 enum {      /* T_MSG entries, see gen_assets.py */
     MSG_PRESS, MSG_LOCAL, MSG_HOST, MSG_JOIN, MSG_WAITING, MSG_SEARCH,
-    MSG_JOIN_KEY, MSG_CONNECTING, MSG_REMOTE, MSG_WIN, MSG_LOSE, MSG_DRAW,
+    MSG_CONNECTING, MSG_JOIN_KEY, MSG_REMOTE, MSG_WIN, MSG_LOSE, MSG_DRAW,
     MSG_P1, MSG_P2, MSG_LOST, MSG_TX_DENIED, MSG_NO_CALL, MSG_BYE, MSG_DESYNC,
     MSG_NO_PLAYER,
     MSG_NONE = 0xFF,
@@ -61,6 +65,7 @@ struct globals {
     uint8_t rx_index, seq, pend_seq, tries, invites;
     bool running, dirty, radio, pending, lost, denied, desync, invited;
     uint8_t angle[2], power[2];
+    char call[BAL_CALL_LEN + 1], peer[BAL_CALL_LEN + 1];
     uint16_t session;
     uint32_t deadline, invite_at, seed;
     uint8_t version;                     /* = BAL_GAME_VERSION: with seed and */
@@ -70,7 +75,6 @@ struct globals {
     bal_shot_t shot;
     uint8_t rx[BAL_FRAME_LEN] __attribute__((aligned(2)));
     uint8_t tx[BAL_FRAME_LEN] __attribute__((aligned(2)));  /* FIFO: 16-bit words */
-    char call[BAL_CALL_LEN + 1], peer[BAL_CALL_LEN + 1];
 };
 static struct globals g;
 #define A (g.api)
@@ -93,6 +97,26 @@ static void copy(void *dst, const void *src, uint8_t n)
 static uint32_t later(uint32_t ms) { return A->ticks_ms() + ms + (A->rand32() & 511u); }
 static bool reached(uint32_t t) { return (int32_t)(A->ticks_ms() - t) >= 0; }
 
+#ifdef BAL_USB
+/* ======================= radio: the USB serial port ======================= */
+
+/* Start listening: forget what came in while in the menu. */
+static void rx_arm(void)
+{
+    while (A->serial_read(APP_SERIAL_USB, g.rx, BAL_FRAME_LEN)) {}
+    g.radio = true;
+}
+
+static void radio_off(void) { g.radio = g.pending = g.lost = false; }
+
+static void beep(uint16_t hz, uint16_t ms) { A->play_tone(hz, ms); }
+
+/* Sets g.denied if no program has the port open on the PC. */
+static void fsk_send(const uint8_t *bytes)
+{
+    g.denied = !A->serial_write(APP_SERIAL_USB, bytes, BAL_FRAME_LEN);
+}
+#else
 /* ======================= radio: BK4819 FSK ======================= */
 
 static void bk_seq(uint16_t offset, uint16_t len)
@@ -154,6 +178,7 @@ static void fsk_send(const uint8_t *bytes)
     A->led(false);
     rx_arm();
 }
+#endif
 
 /* ======================= link: frames, ACK, retries ======================= */
 
@@ -199,6 +224,19 @@ static void ack(void)                    /* the frame in g.rx */
  * is an INVITE or belongs to our session, else 0. */
 static uint8_t receive(void)
 {
+#ifdef BAL_USB
+    /* g.rx is a window sliding over the byte stream: a frame is found
+     * wherever it starts.  Stops after each one, the rest waits. */
+    uint8_t type = 0;
+    while (!type) {
+        uint8_t b;
+        if (!A->serial_read(APP_SERIAL_USB, &b, 1u))
+            return 0;
+        copy(g.rx, g.rx + 1, BAL_FRAME_LEN - 1u);
+        g.rx[BAL_FRAME_LEN - 1u] = b;
+        type = bal_frame_open(g.rx);
+    }
+#else
     while (A->bk_read(REG_0C) & 1u) {
         A->bk_write(REG_02, 0);
         const uint16_t irq = A->bk_read(REG_02);
@@ -217,6 +255,7 @@ static uint8_t receive(void)
     const bool crc_ok = !(A->bk_read(REG_0B) & 0x0010u);
     rx_arm();
     const uint8_t type = crc_ok ? bal_frame_open(g.rx) : 0u;
+#endif
     const uint16_t session = ((const uint16_t *)(const void *)g.rx)[BAL_O_SESSION / 2u];
     return (type == BAL_T_INVITE || session == g.session) ? type : 0u;
 }
@@ -320,11 +359,15 @@ static void on_frame(uint8_t type)
 
 /* ======================= display ======================= */
 
+/* A text starting with a space gets the other player's callsign before it. */
 static void print_msg(uint8_t msg, uint8_t line)
 {
-    char s[T_MSG_STRIDE];
-    A->asset_read((uint16_t)(T_MSG + msg * T_MSG_STRIDE), s, T_MSG_STRIDE);
-    A->print_normal(s, 0, 127, line);
+    char s[BAL_CALL_LEN + T_MSG_STRIDE], *p = s + BAL_CALL_LEN;
+    A->asset_read((uint16_t)(T_MSG + msg * T_MSG_STRIDE), p, T_MSG_STRIDE);
+    if (*p == ' ')
+        for (uint32_t i = BAL_CALL_LEN; i--; )
+            if (g.peer[i]) *--p = g.peer[i];           /* skip the padding */
+    A->print_normal(p, 0, 127, line);
 }
 
 static void line(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
@@ -398,13 +441,11 @@ static uint8_t draw_game(void)
     }
     draw_tank(0);
     draw_tank(1);
-    const int32_t px = g.shot.x >> 8, py = g.shot.y >> 8, r = g.boom;
-    if (g.state == ST_FLY) {                           /* 2x2 projectile */
-        line(px, py, px + 1, py);
-        line(px, py + 1, px + 1, py + 1);
-    } else if (g.state == ST_BOOM) {
+    if (g.state >= ST_FLY) {       /* the 2x2 projectile, or the explosion */
+        const int32_t px = g.shot.x >> 8, py = g.shot.y >> 8;
+        const int32_t fly = g.state == ST_FLY, r = fly ? 0 : g.boom;
         A->draw_rect(A->fb, (int16_t)(px - r), (int16_t)(py - r),
-                     (int16_t)(px + r), (int16_t)(py + r), true);
+                     (int16_t)(px + r + fly), (int16_t)(py + r + fly), true);
     }
     draw_status();
     if (g.desync) print_msg(MSG_DESYNC, 1);
@@ -431,17 +472,14 @@ static uint8_t draw_menu(void)
         return g.blink & 1u ? MSG_NONE : MSG_PRESS;
     }
     draw_art(ART_LOGO_LEN);
-    switch (g.state) {
-    case ST_MENU:
+    if (g.state == ST_MENU) {
         for (uint8_t i = 0; i < 3u; i++)
             print_msg((uint8_t)(MSG_LOCAL + i), (uint8_t)(2u + i));
-        break;
-    case ST_HOSTING:  print_msg(MSG_WAITING, 3); break;
-    case ST_JOINING:  print_msg(MSG_CONNECTING, 3); break;
-    default:
-        if (!g.invited) { print_msg(MSG_SEARCH, 3); break; }
+    } else if (g.state == ST_SEARCH && g.invited) {
         A->print_bold(g.peer, 0, 127, 3);              /* the host's callsign */
         print_msg(MSG_JOIN_KEY, 4);
+    } else {            /* the three texts are in the order of the states */
+        print_msg((uint8_t)(MSG_WAITING + g.state - ST_HOSTING), 3);
     }
     return MSG_NONE;
 }
@@ -464,15 +502,14 @@ static void draw(void)
 static void menu_key(uint8_t key)
 {
     if (g.state == ST_MENU) {
+        g.seed = A->rand32();
         if (key == APP_KEY_1) {
-            g.seed = A->rand32();
             start_game(MODE_LOCAL);
         } else if (key == APP_KEY_2 || key == APP_KEY_3) {
             if (!g.call[0]) { g.msg = MSG_NO_CALL; return; }
             rx_arm();
             g.invited = false;
             g.session = (uint16_t)A->rand32();
-            g.seed = A->rand32();
             g.invite_at = 0;
             g.invites = 0;
             g.state = key == APP_KEY_2 ? ST_HOSTING : ST_SEARCH;
@@ -558,10 +595,12 @@ void app_main(const app_api_t *api)
     copy(&g.version, "\1" APP_TAG, 1u + BAL_TAG_LEN);  /* BAL_GAME_VERSION, tag */
     g.held = A->get_key();               /* the launch key may still be down */
     g.msg = MSG_NONE;
+#ifndef BAL_USB
     /* The FSK sequences set our own sync word: give the firmware back its
      * value on exit (AirCopy relies on what the BK4819 holds). */
     uint16_t sync[2];
     for (uint32_t i = 0; i < 2u; i++) sync[i] = A->bk_read(REG_5A + i);
+#endif
     A->boot_callsign(g.call, sizeof g.call);  /* NUL padded: g starts zeroed */
     A->backlight_on();
 
@@ -602,5 +641,7 @@ void app_main(const app_api_t *api)
         A->delay_ms(TICK_MS);
     }
     radio_off();
+#ifndef BAL_USB
     for (uint32_t i = 0; i < 2u; i++) A->bk_write(REG_5A + i, sync[i]);
+#endif
 }
