@@ -1,14 +1,15 @@
 # Ballistic
 
-A turn-based artillery game for two players, **networked over the air**. It
-runs on the UV-K5 V3 and UV-K1 as an overlay app of the F4HWN firmware
+A turn-based artillery game: two players **networked over the air** or on the
+same radio, or one player against the radio. It runs on the UV-K5 V3 and UV-K1 as an overlay app of the F4HWN firmware
 **v8.0.0**. The game core is portable, so the game can be brought to other
 terminals later.
 
 > **Firmware F4HWN v8.0.0 required.** Ballistic 0.4 uses paged apps and the
 > record log, new in v8.0.0 (overlay API level 5): it does not run on v7 or
 > older. The other way round, Ballistic 0.2.x is for firmware v7 and is refused
-> by v8.0.0, which changed the format of the apps.
+> by v8.0.0, which changed the format of the apps. With firmware v7, take
+> [Ballistic 0.2.1](https://github.com/Antjac/ballistic/releases/tag/v0.2.1).
 >
 > **Ballistic 0.4 has only run in the simulator so far**, not on a radio. Local
 > play of 0.2 was tested on a UV-K5 V3; over-the-air play never was.
@@ -40,7 +41,7 @@ tests/                Python reference and agreement test against the C core,
 tools/bal_player2.py  player 2 on a PC, for Ballistic USB (bot or keyboard)
 tools/bal_decode.py   decodes Ballistic frames from a recording (WAV, NFM)
 tools/build_uvk5.sh   builds the two apps (over the air, USB) with the firmware's Docker toolchain
-tools/size_report.sh  per-function and total size of the app
+tools/size_report.sh  size of each function, for the root and each leaf
 tools/render_preview.py  renders screens of the real app (doc/preview.png), from the simulator
 ```
 
@@ -51,13 +52,14 @@ and variables**, but it can be paged: a root stays in memory, and *leaves* are
 copied from the flash into a window of that RAM when needed. Ballistic is about
 8 KiB of code:
 
-- the root (about 2.8 KiB): main loop, FSK driver, frames,
-  physics of a shot in flight;
+- the root (about 2.8 KiB): main loop, FSK driver, sound,
+  frames, physics of a shot in flight;
 - seven leaves, one at a time in a 1152-byte window: menu, drawing the match,
   aiming, new match and bot, history, end of a shot, received frames.
 
-`ballistic.h` gives the rules (a leaf never calls another one). Each leaf has
-room to grow, and new features can come as new leaves. The game state (~140 B)
+`ballistic.h` gives the rules (a leaf never calls another one). The leaf that
+draws the match is almost full (24 bytes left), the others have room to grow,
+and new features can come as new leaves. The game state (~140 B)
 and the trails of the shots are on the stack; the title screen, texts and
 register sequences are in the assets, read on demand. The build prints the size
 of the root and of each leaf; `tools/size_report.sh [options]` prints the size
@@ -85,17 +87,17 @@ the channel drops or corrupts frames at random. A bot plays each radio (menus,
 aiming with the core, driving, changing weapon, firing, MENU after `LINK
 LOST`, rematches). It checks:
 
-- 150 runs of 1 to 3 matches in a row, from a clean channel up to 40 % frame loss with 5 % CRC
-  errors: both radios end each match with the same game state and a winner,
-  no `DESYNC`,
-  and the firmware's sync word is restored on exit;
+- 150 runs of 1 to 3 matches in a row, from a clean channel up to 40 % frame
+  loss with 5 % CRC errors: both radios end each match with the same game state
+  and a winner, no `DESYNC`, and the firmware's sync word is restored on exit;
 - hosting alone stops after 24 INVITEs; a guest arriving after 100 s still
   joins; EXIT in a match shows `<callsign> LEFT` on the other radio; a radio
   that goes silent gives `LINK LOST`, during either player's turn;
 - matches against the bot at each level, with nothing transmitted, and the
   history that follows;
 - no leaf is called while another one is loaded, nothing is drawn outside the
-  screen.
+  screen, the radio never transmits during a sound, and the speaker is off on
+  exit.
 
 What it does not model: the real BK4819 timings and modem, the radio
 channel itself (fading, interference), the firmware's own tasks. It tests the
@@ -103,8 +105,9 @@ app's link logic, not the radio.
 
 ## Installing
 
-With [UV Studio](https://armel.github.io/uvstudio/): Community → Install a
-.app, then pick `dist/Ballistic.app`. The radio must run the **F4HWN firmware
+Take `Ballistic.app` from the
+[releases](https://github.com/Antjac/ballistic/releases) (or `dist/`), then with
+[UV Studio](https://armel.github.io/uvstudio/): Community → Install a .app. The radio must run the **F4HWN firmware
 v8.0.0** (Fusion). When upgrading from v7, install the app again: v8.0.0 stores
 the apps differently. Installing or updating Ballistic erases its history.
 
@@ -125,8 +128,9 @@ the apps differently. Installing or updating Ballistic erases its history.
      shown);
    - `4 VS BOT`: alone against the radio, `1 EASY`, `2 MEDIUM` or `3 HARD`;
      nothing is transmitted;
-   - `5 HISTORY`: matches won, lost and drawn against each callsign (the last
-     60 matches; two-player local games are not counted).
+   - `5 HISTORY`: matches won (`W`), lost (`L`) and drawn (`D`) against the 6
+     latest opponents, by callsign, over the last 60 matches. Only finished
+     matches count, and not the two-player local games.
 
 | Key | In game |
 |---|---|
@@ -172,6 +176,16 @@ swap sides, so the other one shoots first, and the score is kept. `EXIT` leaves.
 
 If the other radio is silent for 45 s during its own turn, yours asks whether
 it is still there (`PING`), and shows `LINK LOST` if nothing answers.
+
+### Sound
+
+The pitch of the keys follows the aim, the shell whistles as it flies, and
+explosions, hits, your turn, a found game and the end of a match each have their
+own sound. `*` turns it all off or on.
+
+A radio cannot receive while it plays a note, so between two radios there is
+less of it: the shell only whistles on its way down, and the keys do not beep
+when they repeat.
 
 ## Playing against a PC (USB)
 
