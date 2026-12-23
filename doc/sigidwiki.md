@@ -42,13 +42,13 @@ firmware's AirCopy, without its scrambler:
 == Identification ==
 Every frame starts with the byte 0xBA and carries the sender's callsign in
 ASCII. Invitations (INVITE) and replies (JOIN) also carry the ASCII tag
-"BAL" plus the version, for example <code>BAL0.2</code>.
+"BAL" plus the version, for example <code>BAL0.4</code>.
 
 Typical pattern:
 * while hosting: one burst every 5 to 5.5 seconds, for at most 2 minutes;
 * during a game: a burst from one station (the shot), a burst from the other
   about 0.2 s later (the acknowledgement), then silence while the next player
-  aims (seconds to minutes); repeats up to 6 times on a lossy channel.
+  aims (seconds to minutes, with a short exchange every 45 s); repeats up to 6 times on a lossy channel.
 
 == Decoding ==
 The frames are neither encrypted nor scrambled. Record the NFM audio (or
@@ -57,8 +57,8 @@ the project:
 
 <pre>
 python3 tools/bal_decode.py recording.wav
-    0.37 s  F4ABC  INVITE session 5a17 seq   1  seed c0ffee42 game v1 tag BAL0.2
-    2.46 s  F4ABC  SHOT   session 5a17 seq   3  turn 0 angle 45 power 60 hash 1694
+    0.37 s  F4ABC  INVITE session 5a17 seq   1  seed c0ffee42 game v2 tag BAL0.4
+    2.46 s  F4ABC  SHOT   session 5a17 seq   3  turn 0 angle 45 power 60 hash 1694 weapon 0 x 21 fuel 30
 </pre>
 
 == Links ==

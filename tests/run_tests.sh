@@ -7,7 +7,7 @@ export MSYS_NO_PATHCONV=1
 OUT="$ROOT/tests/out"
 mkdir -p "$OUT"
 docker run --rm -v "$ROOT:/b" -w /b/tests uvk1-uvk5v3 bash -c \
-  'gcc -std=c99 -O2 -Wall -Wextra -Werror -I../core vectors.c ../core/bal_core.c ../core/bal_proto.c -o /tmp/v && /tmp/v' \
+  'gcc -std=c99 -O2 -Wall -Wextra -Werror -I../core vectors.c ../core/bal_*.c -o /tmp/v && /tmp/v' \
   > "$OUT/c.txt"
 (cd "$ROOT/tests" && python bal_ref.py) > "$OUT/py.txt"
 if diff -q --strip-trailing-cr "$OUT/c.txt" "$OUT/py.txt" >/dev/null; then

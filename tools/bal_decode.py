@@ -29,7 +29,7 @@ BAUD = 1200
 FRAME_LEN = 24
 MAGIC = 0xBA
 SYNC = bytes([0x1A, 0xCF, 0xFC, 0x1D])
-TYPES = {1: "INVITE", 2: "JOIN", 3: "SHOT", 4: "ACK", 5: "BYE"}
+TYPES = {1: "INVITE", 2: "JOIN", 3: "SHOT", 4: "ACK", 5: "BYE", 6: "PING", 7: "REMATCH"}
 
 
 def crc16(data, crc=0xFFFF):
@@ -155,7 +155,10 @@ def describe(f):
         tag = p[5:11].decode("ascii", "replace")
         return f"{head}  seed {seed:08x} game v{p[4]} tag {tag}"
     if t == 3:
-        return f"{head}  turn {p[0]} angle {p[1]} power {p[2]} hash {p[3] | p[4] << 8:04x}"
+        more = f" weapon {p[5]} x {p[6]} fuel {p[7]}" if p[5] < 4 else ""    # since 0.4
+        return f"{head}  turn {p[0]} angle {p[1]} power {p[2]} hash {p[3] | p[4] << 8:04x}{more}"
+    if t == 7:
+        return f"{head}  seed {int.from_bytes(p[:4], 'little'):08x}"
     if t == 4:
         return f"{head}  acks seq {p[0]} ({TYPES.get(p[1], p[1])})"
     return head

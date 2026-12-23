@@ -20,7 +20,7 @@ import bal_ref as ref       # noqa: E402
 import bal_decode as dec    # noqa: E402
 
 RATE = 48000
-TAG = b"BAL0.2"
+TAG = b"BAL0.4"
 
 
 def match_frames():

@@ -5,25 +5,28 @@ conforming terminals can play together even if they share no code. The
 reference implementation is `tests/bal_ref.py`, and `tests/run_tests.sh`
 checks that the C core (`core/`) produces exactly the same results.
 
-- Game version (rules and physics): `GAME_VERSION = 1`
-- Protocol version (frames): `PROTO_VER = 2` (Ballistic 0.2). Version 1
+- Game version (rules and physics): `GAME_VERSION = 2` (Ballistic 0.4).
+  Version 1 (0.2) had hills only, one weapon, and neither driving, PING nor
+  REMATCH: a terminal ignores the INVITEs of another version
+- Protocol version (frames): `PROTO_VER = 2` (since Ballistic 0.2). Version 1
   (Ballistic 0.1.x) had the same frames, sent with the BK4819 scrambler on
   and zero padding: the two cannot hear each other.
 
 ## 1. Principle: send the shots, not the game state
 
 Every terminal runs the same simulation, in integers only. From the same seed
-and the same shots `(angle, power)`, two terminals reach **bit-identical**
+and the same shots `(position, weapon, angle, power)`, two terminals reach **bit-identical**
 states, so a turn carries only a few bytes. A state fingerprint (`hash`) goes
 with each shot to detect any divergence.
 
 Mandatory arithmetic rules:
 - `uint32`: arithmetic modulo 2³²;
+- integer square roots: rounded down;
 - right shift of signed numbers: arithmetic, i.e. rounding towards −∞ (as
   Python's `>>` and GCC/Clang do);
 - divisions: on non-negative values only (so the result does not depend on the
   truncation direction);
-- `ground[]`, `hp[]`, `tank_x[]`, `turn`: stored as unsigned 8-bit values.
+- `ground[]`, `hp[]`, `tank_x[]`, `turn`, `fuel[]`, `ammo[][]`: stored as unsigned 8-bit values.
 
 ## 2. Playfield
 
@@ -44,13 +47,18 @@ xorshift(s): s ^= s << 13; s ^= s >> 17; s ^= s << 5   (uint32)
 ```
 s = seed ? seed : 1
 for k = 0..8:   s = xorshift(s); h[k] = 22 + s % 26
+s = xorshift(s); kind = s % 4      (0 hills, 1 cliffs, 2 mesas, 3 islands)
 for x = 0..127: k = x >> 4; f = x & 15
+                if kind = 1: f = 0
+                if kind = 2: f = 0 if f < 8, else 2 * (f - 8)
                 ground[x] = (h[k]*(16-f) + h[k+1]*f) >> 4
+                if kind = 3 and 54 <= x < 74: ground[x] = 56
 s = xorshift(s); tank_x[0] = 8 + s % 24
 s = xorshift(s); tank_x[1] = 119 - s % 24
 for i = 0, 1 (in this order): y = ground[tank_x[i]]
                 ground[x] = y for x = tank_x[i]-4 .. tank_x[i]+4
-hp = [100, 100]; turn = 0; wind = wind(seed, 0)
+hp = [100, 100]; fuel = [30, 30]; turn = 0; wind = wind(seed, 0)
+ammo = [[1, 2, 2], [1, 2, 2]]      (rounds of weapons 1, 2, 3 for each player)
 ```
 
 ### Wind of the turn
@@ -70,7 +78,38 @@ sin_q14(d), d in 0..359: sign = +1; if d >= 180: d -= 180, sign = -1
 cos_q14(a) = sin_q14(a + 90)
 ```
 
-## 3. Shot
+## 3. Turn
+
+### Driving
+
+Before firing, the shooter `who = turn & 1` may drive, one column at a time.
+A move from `x` to `n = x ± 1` is allowed if all of this holds:
+
+- `fuel[who] > 0`;
+- `n` is in 6..59 for player 0, 68..121 for player 1;
+- `ground[n] < 56` and `ground[x] - ground[n] <= 3` (going down is free).
+
+Then `tank_x[who] = n; fuel[who] -= 1`. Only the final position and the fuel
+left are sent.
+
+### Weapons
+
+| No. | Weapon | radius | range | unit | depth | shells | rounds |
+|---|---|---|---|---|---|---|---|
+| 0 | shell | 6 | 9 | 6 | 0 | 1 | unlimited |
+| 1 | big | 10 | 14 | 5 | 0 | 1 | 1 |
+| 2 | triple | 4 | 6 | 5 | 0 | 3 | 2 |
+| 3 | drill | 3 | 5 | 6 | 14 | 1 | 2 |
+
+Firing takes one round of the weapon. With no round left, or an unknown number,
+the shell is fired instead.
+
+The shells of a triple are fired **one after the other**: each one flies and
+explodes before the next leaves, from where the tank then stands, even if the
+shooter has no hit points left. Shell `n` (0, 1, 2) has the angle
+`angle + (n - 1) * 6`, limited to 0..180.
+
+### Flight
 
 The shooter is `turn & 1`, with `angle` in 0..180 (0 = to the right, 90 = up,
 180 = to the left) and `power` in 1..100. Positions are Q8 (1/256 px).
@@ -94,19 +133,24 @@ for i = 0, 1: if |px - tank_x[i]| <= 3 and tank_y(i)-4 <= py < tank_y(i): IMPACT
 if py >= ground[px]: IMPACT, else FLYING
 ```
 
-- **LOST**: `turn += 1`, then `wind = wind(seed, turn)`.
+- **LOST**: nothing happens.
 - **IMPACT** at `(px, py)`: call `explode(px, py)`.
+
+After the last shell: `turn += 1`, then `wind = wind(seed, turn)`.
 
 ### Explosion
 
 ```
+before[i] = tank_y(i) for i = 0, 1
 for i = 0, 1 (damage first: the crater moves the tanks):
     d = max(|x - tank_x[i]|, |y - (tank_y(i) - 2)|)
-    if d < 9: hp[i] = max(0, hp[i] - (9 - d) * 6)        (54 for a direct hit)
-for dx = -6..6, cx = x + dx in 0..127:
-    b = min(y + CHORD[|dx|], 56)   with CHORD = [6,5,5,5,4,3,0]
+    if d < range: hp[i] = max(0, hp[i] - (range - d) * unit)
+for dx = -radius..radius, cx = x + dx in 0..127:
+    b = min(y + depth + isqrt(radius*radius - dx*dx), 56)
     if b > ground[cx]: ground[cx] = b
-turn += 1; wind = wind(seed, turn)
+for i = 0, 1:
+    fall = tank_y(i) - before[i] - 8
+    if fall > 0: hp[i] = max(0, hp[i] - 2 * fall)
 ```
 
 End of the game: if both `hp` are 0 it is a draw; otherwise the player still
@@ -114,7 +158,8 @@ alive wins.
 
 ### State fingerprint
 
-`hash = CRC16(ground[0..127] ‖ tank_x[0..1] ‖ hp[0..1] ‖ turn)` using
+`hash = CRC16(ground[0..127] ‖ tank_x[0..1] ‖ hp[0..1] ‖ turn ‖
+fuel[0..1] ‖ ammo[0][0..2] ‖ ammo[1][0..2])` using
 CRC-16/CCITT-FALSE (polynomial 0x1021, initial value 0xFFFF, no reflection, no
 final XOR).
 
@@ -143,15 +188,22 @@ identical bits, which the receiver needs to hold its bit timing.
 |---|---|---|---|
 | 1 | INVITE | seed u32, GAME_VERSION u8, tag (6 ASCII bytes) | no, repeated every 5 to 5.5 s, 24 times at most (~2 min) |
 | 2 | JOIN | the INVITE's seed, the guest's GAME_VERSION and tag (session = the INVITE's) | yes |
-| 3 | SHOT | turn u8, angle u8, power u8, hash u16 (state **before** the shot) | yes |
+| 3 | SHOT | turn u8, angle u8, power u8, hash u16, weapon u8, tank_x u8, fuel u8 | yes |
 | 4 | ACK | acknowledged seq u8, acknowledged type u8 | no |
-| 5 | BYE | — | no |
+| 5 | BYE | — | no, sent twice, 0.7 s apart |
+| 6 | PING | — | yes |
+| 7 | REMATCH | seed u32 of the next match | yes |
 
-Apart from INVITE, a frame whose session is not the game's is ignored.
+In a SHOT, `tank_x` and `fuel` are the shooter's after driving. The receiver
+sets them (`tank_x` limited to 6..121), then compares `hash`: it is the state
+after driving and **before** the shot, the round not yet taken.
+
+Apart from INVITE and a repeated REMATCH (below), a frame whose session is not
+the game's is ignored.
 
 The **tag** says, in plain ASCII, what is on the air: `BAL` (Ballistic)
 followed by the application's version without its patch number, for example
-`BAL0.2`. A decoded INVITE or JOIN thus reads `F4ABC ... BAL0.2` without this
+`BAL0.4`. A decoded INVITE or JOIN thus reads `F4ABC ... BAL0.4` without this
 document. It is informative: receivers do not check it (`GAME_VERSION` and
 `PROTO_VER` decide compatibility).
 
@@ -172,6 +224,23 @@ document. It is informative: receivers do not check it (`GAME_VERSION` and
   acknowledged**: the sender repeats it, and it is played when received again.
 - If the received `hash` differs from the local state, the terminal reports a
   desynchronisation.
+- A terminal that has heard nothing for 45 s while waiting for the other
+  player's shot sends a PING. A terminal in a match acknowledges it at any time.
+  No answer after the 6 transmissions: `LINK LOST`. A SHOT received meanwhile
+  stands for the ACK.
+
+### Rematch
+
+When the match is over and its last SHOT acknowledged, either player may send
+REMATCH, in the session of that match. The receiver, if its match is over too,
+acknowledges it. Both then start `new(seed)` with **session + 1** and the sides
+swapped: player 1 becomes player 0 and shoots first.
+
+- A REMATCH also acknowledges the last SHOT.
+- A REMATCH of session − 1 is a duplicate: it is acknowledged, in its own
+  session, and nothing else happens.
+- If both players ask at the same time, the host (of the INVITE) ignores the
+  guest's REMATCH, and the guest accepts the host's and drops its own.
 
 ### Game flow
 
@@ -181,11 +250,15 @@ INVITE(session, seed) ... (repeated) →
                                     ←  JOIN(session)          [reliable]
 ACK                                  →
 --- both call new(seed); the host is player 0 and shoots first ---
-SHOT(turn 0, angle, power, hash)     →                        [reliable]
+SHOT(turn 0, angle, power, ...)      →                        [reliable]
                                     ←  ACK
             (both simulate the shot)
                                     ←  SHOT(turn 1, ...)
 ACK                                  →
+...
+                                    ←  REMATCH(seed)          [reliable]
+ACK                                  →
+--- new(seed), session + 1; the guest is now player 0 and shoots first ---
 ...
 BYE (quit)                           →
 ```
@@ -258,10 +331,10 @@ the FM discriminator output, as an SDR program records it in NFM mode
 (de-emphasis off, 5 kHz of audio bandwidth or more), and prints every frame:
 
 ```
-    0.37 s  F4ABC  INVITE session 5a17 seq   1  seed c0ffee42 game v1 tag BAL0.2
-    1.13 s  F1XYZ  JOIN   session 5a17 seq   1  seed c0ffee42 game v1 tag BAL0.2
+    0.37 s  F4ABC  INVITE session 5a17 seq   1  seed c0ffee42 game v2 tag BAL0.4
+    1.13 s  F1XYZ  JOIN   session 5a17 seq   1  seed c0ffee42 game v2 tag BAL0.4
     1.91 s  F4ABC  ACK    session 5a17 seq   2  acks seq 1 (JOIN)
-    2.46 s  F4ABC  SHOT   session 5a17 seq   3  turn 0 angle 45 power 60 hash 1694
+    2.46 s  F4ABC  SHOT   session 5a17 seq   3  turn 0 angle 45 power 60 hash 1694 weapon 0 x 21 fuel 30
 ```
 
 The BK4819's bit order and byte order on the air, and the polarity an SDR
@@ -277,4 +350,4 @@ on synthetic recordings of every combination; it has not met a real one yet.
   of about 6 % while hosting.
 - Searching for a game is receive only.
 - During a match a radio only transmits its own shot (up to 6 tries), the
-  ACKs and a BYE.
+  ACKs, a BYE, and a PING every 45 s at most while it waits for a long turn.

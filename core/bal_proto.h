@@ -30,7 +30,7 @@
 #define BAL_CALL_LEN   6u
 #define BAL_PAYLOAD    11u
 #define BAL_PAD        0x55u
-#define BAL_TAG_LEN    6u   /* ASCII "BAL" + app version, e.g. "BAL0.2" */
+#define BAL_TAG_LEN    6u   /* ASCII "BAL" + app version, e.g. "BAL0.4" */
 
 #define BAL_O_TYPE     1u
 #define BAL_O_SESSION  2u
@@ -42,9 +42,11 @@
 enum {
     BAL_T_INVITE = 1,   /* host -> all : seed u32, game version u8, tag     */
     BAL_T_JOIN   = 2,   /* guest -> host : the same as the INVITE's         */
-    BAL_T_SHOT   = 3,   /* turn u8, angle u8, power u8, state hash u16      */
+    BAL_T_SHOT   = 3,   /* turn, angle, power u8, hash u16, weapon, x, fuel u8 */
     BAL_T_ACK    = 4,   /* acked seq u8, acked type u8                      */
     BAL_T_BYE    = 5,   /* leaving the game                                 */
+    BAL_T_PING   = 6,   /* are you still there? (waiting for a shot)        */
+    BAL_T_REMATCH = 7,  /* another match: seed u32; session + 1 from then on */
 };
 
 /* Set the magic, the version nibble and the CRC. */
