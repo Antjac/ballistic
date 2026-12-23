@@ -4,8 +4,8 @@
  * Virtual time, in lock step with the test: each delay_ms() writes
  *   u32 now, u8 app state, u16 n, n bytes sent to the PC     on stdout, reads
  *   u16 n, n bytes received from the PC                      on stdin.
- * A bot presses the keys: hosts or joins, plays one match, exits.  The result
- * goes to stderr: "winner me hash desync lost bye".
+ * A bot presses the keys: hosts or joins, plays a match and a rematch, exits.
+ * stderr gets "winner me hash" for each match, then "desync lost bye".
  *
  * Usage: usb_radio host|join seed quit_turn(-1: never)   (native byte order)
  */
@@ -21,6 +21,7 @@ static size_t assets_len;
 static uint32_t now, rng, total, taken;
 static unsigned nout;
 static bool hosting, left_menu, reported, lost, bye;
+static int played;
 static int quit_turn, over_wait = 300;
 
 static void need(bool ok, const char *what)
@@ -80,7 +81,15 @@ static void m_print(const char *s, uint8_t a, uint8_t b, uint8_t c)
 static void m_tiny(const char *s, uint8_t a, uint8_t b, bool c, bool d)
 { (void)s; (void)a; (void)b; (void)c; (void)d; }
 static void m_tone(uint16_t hz, uint16_t ms) { (void)hz; m_delay(ms); }
+/* The USB variant may only drive the tone generator: mute and pitch. */
+static void m_bk_write(uint8_t reg, uint16_t v)
+{ (void)v; need(reg == 0x50u || reg == 0x71u, "modem register written"); }
+static void m_amp(bool on) { (void)on; }
+static void m_cfg_load(uint8_t *b, uint8_t n) { memset(b, 0xFF, n); }
+static void m_cfg_save(const uint8_t *b, uint8_t n) { (void)b; (void)n; }
 static void m_call(char *b, uint8_t n) { memset(b, 0, n); memcpy(b, "F4AAA", 5); }
+static int32_t m_log(uint8_t op, uint32_t arg, void *rec)
+{ (void)op; (void)arg; (void)rec; return APP_LOG_NO_AREA; }
 static int8_t m_dir(uint8_t k) { return k == APP_KEY_UP ? 1 : k == APP_KEY_DOWN ? -1 : 0; }
 static char *m_u32(char *d, uint32_t u) { return d + sprintf(d, "%u", (unsigned)u); }
 
@@ -94,10 +103,10 @@ static void plan(uint8_t *angle, uint8_t *power)
             bal_game_t t = *g.gm;
             bal_shot_t s;
             uint8_t st;
-            bal_fire(&t, &s, (uint8_t)a, (uint8_t)p);
+            bal_fire(&t, &s, (uint8_t)a, (uint8_t)p, BAL_SHELL, 0);
             while ((st = bal_step(&t, &s)) == BAL_FLYING) {}
             if (st != BAL_IMPACT) continue;
-            bal_explode(&t, s.x >> 8, s.y >> 8);
+            bal_explode(&t, s.x >> 8, s.y >> 8, BAL_SHELL);
             const int score = (g.gm->hp[me ^ 1] - t.hp[me ^ 1]) - 2 * (g.gm->hp[me] - t.hp[me]);
             if (score > best) { best = score; *angle = (uint8_t)a; *power = (uint8_t)p; }
         }
@@ -109,8 +118,10 @@ static void plan(uint8_t *angle, uint8_t *power)
 static uint8_t press(void)
 {
     static int planned = -1;
-    static uint8_t a = 45, p = 60;
-    if (g.msg == MSG_BYE) bye = true;
+    static uint8_t a = 45, p = 60, want;
+    static int moves;
+    if (g.state == ST_OVER && bal_winner(g.gm) == BAL_NONE) { bye = true; return APP_KEY_EXIT; }
+    if (g.state != ST_OVER) { reported = false; over_wait = 300; }
     if (g.lost) { lost = true; return APP_KEY_MENU; }
     switch (g.state) {
     case ST_TITLE: return APP_KEY_MENU;
@@ -123,7 +134,9 @@ static uint8_t press(void)
     case ST_AIM: {
         const uint8_t w = shooter();
         if (quit_turn >= 0 && g.gm->turn >= quit_turn) return APP_KEY_EXIT;
-        if (planned != g.gm->turn) { planned = g.gm->turn; plan(&a, &p); }
+        if (planned != g.gm->turn) { planned = g.gm->turn; plan(&a, &p); moves = (int)(m_rand() % 6u); want = m_rand() & 3u; }
+        if (moves > 0) { moves--; return want & 1u ? APP_KEY_9 : APP_KEY_7; }
+        if (g.weapon != want && !(want && !g.gm->ammo[w][want - 1u])) return APP_KEY_5;
         if (g.angle[w] < a) return APP_KEY_4;
         if (g.angle[w] > a) return APP_KEY_6;
         if (g.power[w] < p) return APP_KEY_UP;
@@ -133,9 +146,12 @@ static uint8_t press(void)
     case ST_OVER:
         if (!reported) {
             reported = true;
+            planned = -1;
+            played++;
             fprintf(stderr, "%u %u %u ", bal_winner(g.gm), g.me, bal_hash(g.gm));
         }
-        return over_wait-- > 0 ? APP_KEY_INVALID : APP_KEY_MENU;
+        if (over_wait-- > 0 || g.asked) return APP_KEY_INVALID;
+        return played < 2 ? APP_KEY_MENU : APP_KEY_EXIT;
     default: return APP_KEY_INVALID;
     }
 }
@@ -156,21 +172,22 @@ int main(int argc, char **argv)
     need(f, "ballistic_assets.bin not found");
     assets_len = fread(assets, 1, sizeof assets, f);
     fclose(f);
-    /* bk_read, bk_write, tx_*: left NULL, the USB variant must not transmit. */
+    /* bk_read, tx_*: left NULL, the USB variant must not transmit. */
     api = (app_api_t){
         .fb = fb, .status_line = status, .display_clear = m_clear,
         .status_clear = m_sclear, .draw_line = m_draw, .draw_rect = m_draw,
         .print_bold = m_print, .print_normal = m_print, .print_tiny = m_tiny,
         .blit_full = m_noop, .blit_status = m_noop, .get_key = m_get_key,
         .delay_ms = m_delay, .play_tone = m_tone, .backlight_on = m_noop,
-        .backlight_update = m_noop, .boot_callsign = m_call, .nav_dir = m_dir,
+        .backlight_update = m_noop, .my_call = m_call, .bk_write = m_bk_write,
+        .prepare_tone = m_noop, .audio_path = m_amp, .tones_off_rx = m_noop,
+        .cfg_load = m_cfg_load, .cfg_save = m_cfg_save, .leaf_load = sim_load_a, .rec_log = m_log, .nav_dir = m_dir,
         .ticks_ms = m_ticks, .rand32 = m_rand, .asset_read = m_asset_read,
         .append_u32 = m_u32, .serial_read = m_serial_read,
         .serial_write = m_serial_write,
     };
     app_main_a(&api);
     m_delay(10);                                  /* the last bytes (BYE) */
-    if (!reported) fprintf(stderr, "255 %u 0 ", g.me);
     fprintf(stderr, "%d %d %d\n", g.desync, lost, bye);
     return 0;
 }

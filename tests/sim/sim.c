@@ -12,7 +12,10 @@
  *     not playing a tone, not re-arming), then is dropped or corrupted at
  *     random according to the scenario;
  *   - a bot plays each radio through get_key(): menus, aiming (by searching
- *     the shot with the portable core), firing, MENU after "LINK LOST".
+ *     the shot with the portable core), moving, changing weapon, firing, MENU
+ *     after "LINK LOST", rematches.
+ * It also fails if a leaf is called while another one is loaded, or if the
+ * app draws outside the screen.
  *
  * Usage: sim [-v]      runs every scenario, exit status 1 if one fails.
  */
@@ -35,6 +38,7 @@
 #define STACK_SIZE  (256 * 1024)
 #define AIR_MS      ((37u * 8u * 1000u) / 1200u)  /* preamble+sync+24+CRC */
 #define MAX_AIR     4096
+#define MAX_MATCH   3
 #define TICK        10u                           /* the app's main tick  */
 #define SYNC0       0x5555u     /* the firmware's sync word before launch */
 #define SYNC1       0x55AAu
@@ -50,13 +54,17 @@ typedef struct {
     int guest_die_turn;         /* B goes silent at this turn (-1 never)  */
     bool guest_absent;          /* B never starts                         */
     uint32_t limit_ms;          /* virtual time limit                     */
+    int matches;                /* played in a row, by rematch (0: one)   */
+    bool solo;                  /* A plays the bot, B never starts        */
 } scenario_t;
 
 typedef struct {
     bool finished[NRADIO], over[NRADIO], bye_seen, lost_seen, no_player;
     bool desync, lost_at_over, timeout, sync_restored;
-    bal_game_t final[NRADIO];
-    uint8_t final_state[NRADIO];
+    int ended[NRADIO];                      /* matches played to their end */
+    bal_game_t final[MAX_MATCH][NRADIO];
+    char history[32];                       /* its first line             */
+    uint32_t pings;
     uint32_t end_ms, turns, resends, tx_frames[NRADIO], tx_ms[NRADIO];
     uint32_t delivered, dropped_deaf, dropped_loss, corrupted, invites;
     uint32_t lost_after_ms;     /* dead-peer scenarios: time to LINK LOST */
@@ -80,6 +88,8 @@ typedef struct {
     uint16_t regs[256];
     uint16_t txfifo[BAL_FRAME_LEN / 2];
     unsigned ntx;
+    bool amp;
+    uint32_t notes;
     bool tx_on, armed, crc_bad, rx_pending;
     uint32_t tx_end, armed_since;
     uint8_t rx_frame[BAL_FRAME_LEN];
@@ -89,7 +99,12 @@ typedef struct {
     int hold, gap, think, wait;
     int plan_turn;
     uint8_t aim_a, aim_p;
-    bool left_menu, leaving, seen_over;
+    bool left_menu, leaving, seen_over, seen_history;
+    int moves, want;
+    int8_t dir;
+    uint8_t log[64][8];
+    int nlog;
+    app_log_queue_t *queue;
     uint32_t lost_since;
     uint8_t last_state;
 } radio_t;
@@ -135,21 +150,105 @@ static uint16_t m_asset_read(uint16_t off, void *buf, uint16_t len)
     return len;
 }
 static void m_noop(void) {}
+
+/* sim -s FILE [seed]: every screen of a run against the bot, for
+ * tools/render_preview.py.  Each is u32 length, then the app's state, the
+ * status line, the frame, and the texts drawn: kind, x, end, line, text, NUL. */
+static FILE *shots;
+static uint8_t texts[1024];
+static size_t ntexts;
+static void text(char kind, const char *s, uint8_t a, uint8_t b, uint8_t c)
+{
+    const size_t n = strlen(s) + 1;
+    if (!shots || ntexts + 4 + n > sizeof texts) return;
+    texts[ntexts++] = (uint8_t)kind; texts[ntexts++] = a; texts[ntexts++] = b; texts[ntexts++] = c;
+    memcpy(texts + ntexts, s, n);
+    ntexts += n;
+}
+static void m_blit_full(void)
+{
+    if (!shots) return;
+    sim_view_t v;
+    cur->view(&v);
+    const uint32_t len = (uint32_t)(1 + 128 + 7 * 128 + ntexts);
+    fwrite(&len, 4, 1, shots); fwrite(&v.state, 1, 1, shots);
+    fwrite(cur->status, 1, 128, shots); fwrite(cur->fb, 1, 7 * 128, shots);
+    fwrite(texts, 1, ntexts, shots);
+}
+/* As the firmware's UI_DrawLineBuffer. */
+static void plot_line(int x1, int y1, int x2, int y2)
+{
+    if (x1 == x2) {
+        for (int y = y1 < y2 ? y1 : y2; y <= (y1 < y2 ? y2 : y1); y++)
+            cur->fb[y / 8][x1] |= (uint8_t)(1u << (y % 8));
+        return;
+    }
+    const int a = (y2 - y1) * 1000 / (x2 - x1), b = y1 - a * x1 / 1000;
+    for (int x = x1 < x2 ? x1 : x2; x <= (x1 < x2 ? x2 : x1); x++) {
+        const int y = x * a / 1000 + b;
+        if (y < 0 || y > 55) { fprintf(stderr, "line outside the screen\n"); exit(2); }
+        cur->fb[y / 8][x] |= (uint8_t)(1u << (y % 8));
+    }
+}
 static void m_draw(app_fb_t fb, int16_t x1, int16_t y1, int16_t x2, int16_t y2, bool black)
-{ (void)fb; (void)x1; (void)y1; (void)x2; (void)y2; (void)black; }
+{
+    (void)fb; (void)black;
+    if (x1 < 0 || x1 > 127 || x2 < 0 || x2 > 127 || y1 < 0 || y1 > 55 || y2 < 0 || y2 > 55) {
+        fprintf(stderr, "drawing outside the screen: %d,%d %d,%d\n", x1, y1, x2, y2);
+        exit(2);
+    }
+    plot_line(x1, y1, x2, y2);
+}
+/* The record log: 8-byte records, newest first after the app's queue. */
+static int32_t m_rec_log(uint8_t op, uint32_t arg, void *rec)
+{
+    radio_t *r = cur;
+    const int q = r->queue ? *r->queue->count : 0;
+    switch (op) {
+    case APP_LOG_OPEN:
+        if (arg != 8u) { fprintf(stderr, "rec_log: %u-byte records\n", arg); exit(2); }
+        r->queue = rec;
+        break;
+    case APP_LOG_FLUSH:
+        while (*r->queue->count) {
+            if (r->nlog == 64) { fprintf(stderr, "rec_log full\n"); exit(2); }
+            memcpy(r->log[r->nlog++], r->queue->rec[--*r->queue->count], 8);
+        }
+        break;
+    case APP_LOG_READ:
+        if ((int)arg >= r->nlog + q) return APP_LOG_BAD_ARG;
+        memcpy(rec, (int)arg < q ? r->queue->rec[arg] : r->log[r->nlog - 1 - ((int)arg - q)], 8);
+        return 8;
+    default: break;
+    }
+    return r->nlog + (r->queue ? *r->queue->count : 0);
+}
 static void m_led(bool on) { (void)on; }
-static void m_display_clear(void) { memset(cur->fb, 0, sizeof cur->fb); }
+static void m_display_clear(void) { ntexts = 0; memset(cur->fb, 0, sizeof cur->fb); }
 static void m_status_clear(void) { memset(cur->status, 0, sizeof cur->status); }
-static void m_print(const char *s, uint8_t a, uint8_t b, uint8_t c) { (void)s; (void)a; (void)b; (void)c; }
+static void m_print(const char *s, uint8_t a, uint8_t b, uint8_t c)
+{
+    if (strlen(s) > 18 || c > 6) { fprintf(stderr, "text too long: \"%s\"\n", s); exit(2); }
+    text('n', s, a, b, c);
+    if (!a && !b && c == 1) snprintf(res->history, sizeof res->history, "%s", s);
+}
 static void m_print_tiny(const char *s, uint8_t x, uint8_t y, bool sb, bool fill)
-{ (void)s; (void)x; (void)y; (void)sb; (void)fill; }
+{ (void)fill; text(sb ? 's' : 't', s, x, 0, y); }
 static void m_play_tone(uint16_t hz, uint16_t ms)
 {
     (void)hz;
     cur->armed = false;            /* the tone reprograms the BK4819: deaf */
     m_delay(ms);
 }
-static uint8_t m_tx_state(void) { return 0; }
+static void m_prepare_tone(void) { cur->armed = false; }        /* deaf too */
+static void m_audio_path(bool on) { cur->amp = on; if (on) cur->notes++; }
+static void m_cfg_load(uint8_t *b, uint8_t n) { memset(b, 0xFF, n); }
+static void m_cfg_save(const uint8_t *b, uint8_t n) { (void)b; (void)n; }
+static uint8_t m_tx_state(void)
+{
+    if (cur->amp) { fprintf(stderr, "transmitting during a sound\n"); exit(2); }
+    return 0;
+}
 static void m_boot_callsign(char *buf, uint8_t len)
 {
     memset(buf, 0, len);
@@ -224,6 +323,7 @@ static void m_bk_write(uint8_t reg, uint16_t v)
         res->tx_frames[r->id]++;
         res->tx_ms[r->id] += AIR_MS;
         if ((a->f[BAL_O_TYPE] & 15u) == BAL_T_INVITE) res->invites++;
+        if ((a->f[BAL_O_TYPE] & 15u) == BAL_T_PING) res->pings++;
     } else if (v & 0x1000u) {                   /* FSK RX enable */
         r->armed = true;
         r->armed_since = r->now;
@@ -274,10 +374,10 @@ static void plan(radio_t *r, const bal_game_t *gm)
             bal_game_t t = *gm;
             bal_shot_t s;
             uint8_t st;
-            bal_fire(&t, &s, (uint8_t)a, (uint8_t)p);
+            bal_fire(&t, &s, (uint8_t)a, (uint8_t)p, BAL_SHELL, 0);
             while ((st = bal_step(&t, &s)) == BAL_FLYING) {}
             if (st != BAL_IMPACT) continue;
-            bal_explode(&t, s.x >> 8, s.y >> 8);
+            bal_explode(&t, s.x >> 8, s.y >> 8, BAL_SHELL);
             const int score = (gm->hp[them] - t.hp[them]) - 2 * (gm->hp[me] - t.hp[me]);
             if (score > best) { best = score; r->aim_a = (uint8_t)a; r->aim_p = (uint8_t)p; }
         }
@@ -287,12 +387,18 @@ static void plan(radio_t *r, const bal_game_t *gm)
     if (r->aim_p < 1) r->aim_p = 1;
     if (r->aim_p > BAL_POWER_MAX) r->aim_p = BAL_POWER_MAX;
     if (r->aim_a > 180) r->aim_a = 180;
+    /* A weapon with rounds left, and a little drive, at random. */
+    r->want = (int)(m_rand() % 4u);
+    if (r->want && !gm->ammo[me][r->want - 1]) r->want = 0;
+    r->moves = (int)(m_rand() % 6u);
+    r->dir = m_rand() & 1u ? 1 : -1;
 }
 
 static uint8_t decide(radio_t *r, const sim_view_t *v)
 {
     const bool guest = r->id == 1;
     if (v->bye) res->bye_seen = true;
+    if (v->state != SIM_ST_OVER) r->seen_over = false;
     if (v->no_player) res->no_player = true;
     if (v->desync) res->desync = true;
 
@@ -318,7 +424,16 @@ static uint8_t decide(radio_t *r, const sim_view_t *v)
     switch (v->state) {
     case SIM_ST_TITLE:
         return APP_KEY_MENU;
+    case SIM_ST_LEVEL:
+        return (uint8_t)(APP_KEY_1 + S->seed % 3u);
+    case SIM_ST_HISTORY:
+        r->seen_history = true;
+        return APP_KEY_EXIT;
     case SIM_ST_MENU:
+        if (S->solo && !guest) {
+            if (!r->left_menu) { r->left_menu = true; return APP_KEY_4; }
+            return r->seen_history ? APP_KEY_EXIT : APP_KEY_5;
+        }
         if (r->left_menu || r->leaving || (guest && S->guest_absent)) {
             if (guest && S->guest_absent && !r->left_menu && R[0].started && !R[0].done)
                 return APP_KEY_INVALID;  /* stay idle while A hosts */
@@ -343,6 +458,8 @@ static uint8_t decide(radio_t *r, const sim_view_t *v)
             r->think = 50 + (int)(m_rand() % 250u);   /* 0.5 to 3 s */
             return APP_KEY_INVALID;
         }
+        if (r->moves > 0) { r->moves--; return r->dir > 0 ? APP_KEY_9 : APP_KEY_7; }
+        if (v->weapon != r->want) return APP_KEY_5;
         if (v->angle < r->aim_a) return APP_KEY_4;
         if (v->angle > r->aim_a) return APP_KEY_6;
         if (v->power < r->aim_p) return APP_KEY_UP;
@@ -353,13 +470,19 @@ static uint8_t decide(radio_t *r, const sim_view_t *v)
     case SIM_ST_OVER:
         if (!r->seen_over) {
             r->seen_over = true;
-            res->over[r->id] = true;
-            res->final[r->id] = v->game;
-            res->final_state[r->id] = v->state;
-            r->wait = 1500;                   /* 15 s on the result screen */
+            r->plan_turn = -1;
+            if (!v->bye) {
+                res->over[r->id] = true;
+                res->final[res->ended[r->id]++][r->id] = v->game;
+            }
+            /* 15 s on the last result screen, 3 on the others */
+            r->wait = res->ended[r->id] < S->matches && !v->bye ? 300 : 1500;
         }
         if (r->wait > 0) { r->wait--; return APP_KEY_INVALID; }
-        return APP_KEY_MENU;                  /* back to the menu */
+        if (res->ended[r->id] >= S->matches || v->bye) return APP_KEY_EXIT;
+        /* A rematch: A asks, or B, or both at the same time. */
+        if (v->asked || (!S->solo && S->seed % 3u == (guest ? 0u : 1u))) return APP_KEY_INVALID;
+        return APP_KEY_MENU;
     default:
         return APP_KEY_INVALID;
     }
@@ -379,7 +502,6 @@ static uint8_t m_get_key(void)
     if (r->id == 1 && S->guest_die_turn >= 0 && v.game_valid &&
         v.game.turn >= S->guest_die_turn) {
         r->frozen = true;                     /* battery pulled */
-        res->final_state[1] = v.state;
         return APP_KEY_INVALID;
     }
     const uint8_t k = decide(r, &v);
@@ -396,6 +518,7 @@ static void entry(int i)
 {
     R[i].main(&R[i].api);
     R[i].done = true;
+    if (R[i].amp || !R[i].notes) { fprintf(stderr, "sound left on, or never on\n"); exit(2); }
 }
 
 static void setup_radio(int i)
@@ -426,11 +549,16 @@ static void setup_radio(int i)
     a->print_bold = m_print;
     a->print_normal = m_print;
     a->print_tiny = m_print_tiny;
-    a->blit_full = m_noop;
+    a->blit_full = m_blit_full;
     a->blit_status = m_noop;
     a->get_key = m_get_key;
     a->delay_ms = m_delay;
     a->play_tone = m_play_tone;
+    a->prepare_tone = m_prepare_tone;
+    a->audio_path = m_audio_path;
+    a->tones_off_rx = m_noop;
+    a->cfg_load = m_cfg_load;
+    a->cfg_save = m_cfg_save;
     a->led = m_led;
     a->bk_read = m_bk_read;
     a->bk_write = m_bk_write;
@@ -439,7 +567,9 @@ static void setup_radio(int i)
     a->tx_state = m_tx_state;
     a->tx_set_params = m_noop;
     a->tx_end = m_noop;
-    a->boot_callsign = m_boot_callsign;
+    a->my_call = m_boot_callsign;
+    a->leaf_load = i ? sim_load_b : sim_load_a;
+    a->rec_log = m_rec_log;
     a->nav_dir = m_nav_dir;
     a->ticks_ms = m_ticks;
     a->rand32 = m_rand;
@@ -521,7 +651,8 @@ static void matches(const char *name, int runs, double loss, double corrupt)
     memset(&sum, 0, sizeof sum);
     for (int i = 0; i < runs; i++) {
         scenario_t sc = { name, (uint32_t)(i + 1), loss, corrupt,
-                          (uint32_t)(i % 4) * 700u, -1, -1, false, 3600000u };
+                          (uint32_t)(i % 4) * 700u, -1, -1, false, 7200000u,
+                          1 + i % MAX_MATCH, false };
         run(&sc, &r);
         accumulate(&sum, &r);
         if (r.end_ms > max_ms) max_ms = r.end_ms;
@@ -531,10 +662,12 @@ static void matches(const char *name, int runs, double loss, double corrupt)
         check(r.finished[0] && r.finished[1], name, sc.seed, "a radio did not exit");
         check(!r.desync, name, sc.seed, "DESYNC raised");
         check(!r.bye_seen, name, sc.seed, "unexpected BYE");
-        check(r.over[0] && r.over[1] &&
-              !memcmp(&r.final[0], &r.final[1], sizeof r.final[0]), name, sc.seed,
-              "final game states differ");
-        check(r.over[0] && bal_winner(&r.final[0]) != BAL_NONE, name, sc.seed, "no winner");
+        for (int m = 0; m < sc.matches; m++) {
+            check(r.ended[0] > m && r.ended[1] > m &&
+                  !memcmp(&r.final[m][0], &r.final[m][1], sizeof r.final[m][0]), name, sc.seed,
+                  "final game states differ");
+            check(bal_winner(&r.final[m][0]) != BAL_NONE, name, sc.seed, "no winner");
+        }
         check(r.sync_restored, name, sc.seed, "sync word not restored on exit");
     }
     report_line(name, runs, &sum, max_ms);
@@ -546,9 +679,10 @@ static void special(void)
 {
     result_t r;
     scenario_t sc;
+    int won = 0;
 
     /* Nobody joins: the host stops after 24 INVITEs, about 2 minutes. */
-    sc = (scenario_t){ "host alone", 1, 0, 0, 0, -1, -1, true, 600000u };
+    sc = (scenario_t){ "host alone", 1, 0, 0, 0, -1, -1, true, 600000u, 1, false };
     run(&sc, &r);
     check(r.no_player, sc.name, 1, "NO PLAYER FOUND not shown");
     check(r.invites == 24, sc.name, 1, "not 24 INVITEs");
@@ -557,29 +691,48 @@ static void special(void)
            sc.name, r.invites, r.tx_ms[0] / 1000.0, r.end_ms / 1000.0);
 
     /* A late guest still finds the host within the 2 minutes. */
-    sc = (scenario_t){ "late guest (100 s)", 2, 0.1, 0, 100000u, -1, -1, false, 3600000u };
+    sc = (scenario_t){ "late guest (100 s)", 2, 0.1, 0, 100000u, -1, -1, false, 3600000u, 1, false };
     run(&sc, &r);
-    check(r.over[0] && r.over[1] && !memcmp(&r.final[0], &r.final[1], sizeof r.final[0]),
+    check(r.over[0] && r.over[1] && !memcmp(&r.final[0][0], &r.final[0][1], sizeof r.final[0][0]),
           sc.name, 2, "match not completed");
     printf("%-26s match completed: %s\n", sc.name, r.over[0] && r.over[1] ? "yes" : "no");
 
-    /* The guest quits during the match: the host sees OPPONENT LEFT. */
-    sc = (scenario_t){ "guest quits (turn 3)", 3, 0, 0, 0, 3, -1, false, 3600000u };
+    /* The guest quits during the match: the host sees it. */
+    sc = (scenario_t){ "guest quits (turn 3)", 3, 0, 0, 0, 3, -1, false, 3600000u, 1, false };
     run(&sc, &r);
     check(r.bye_seen, sc.name, 3, "BYE not seen by the host");
-    printf("%-26s host saw OPPONENT LEFT: %s\n", sc.name, r.bye_seen ? "yes" : "no");
+    printf("%-26s host saw it: %s\n", sc.name, r.bye_seen ? "yes" : "no");
 
     /* The guest dies while the host's shot waits for its ACK. */
-    sc = (scenario_t){ "guest dies, host's turn", 4, 0, 0, 0, -1, 2, false, 600000u };
+    sc = (scenario_t){ "guest dies, host's turn", 4, 0, 0, 0, -1, 2, false, 600000u, 1, false };
     run(&sc, &r);
     check(r.lost_seen, sc.name, 4, "host never reported LINK LOST");
     printf("%-26s host LINK LOST: %s\n", sc.name, r.lost_seen ? "yes" : "no");
 
     /* The guest dies while it is its own turn: the host has nothing pending. */
-    sc = (scenario_t){ "guest dies, guest's turn", 5, 0, 0, 0, -1, 1, false, 600000u };
+    sc = (scenario_t){ "guest dies, guest's turn", 5, 0, 0, 0, -1, 1, false, 600000u, 1, false };
     run(&sc, &r);
-    printf("%-26s host after 10 min: %s (no timeout while waiting for a shot)\n", sc.name,
-           r.lost_seen ? "LINK LOST" : "still OPPONENT TURN");
+    check(r.lost_seen && r.lost_after_ms < 120000u, sc.name, 5, "host still waits for the shot");
+    printf("%-26s host LINK LOST after %.0f s\n", sc.name, r.lost_after_ms / 1000.0);
+
+    /* The bot, each level: two matches, then the history. */
+    for (uint32_t seed = 1; seed <= 12u; seed++) {
+        sc = (scenario_t){ "against the bot", seed, 0, 0, 0, -1, -1, true, 3600000u, 2, true };
+        run(&sc, &r);
+        check(r.ended[0] == 2 && r.finished[0], sc.name, seed, "two matches not played");
+        check(!r.tx_frames[0], sc.name, seed, "transmitted");
+        int w[3] = { 0, 0, 0 };
+        for (int m = 0; m < 2; m++) {
+            const uint8_t win = bal_winner(&r.final[m][0]);  /* sides swap: us = m */
+            w[win == BAL_DRAW ? 2 : win != m]++;
+        }
+        char want[32];
+        snprintf(want, sizeof want, "BOT    W%d L%d D%d", w[0], w[1], w[2]);
+        check(!strcmp(want, r.history), sc.name, seed, "wrong history");
+        won += w[0];
+        if (seed == 12u)
+            printf("%-26s 24 matches, %d won; history: \"%s\"\n", sc.name, won, r.history);
+    }
 }
 
 static void on_crash(int sig, siginfo_t *si, void *ctx)
@@ -607,13 +760,23 @@ int main(int argc, char **argv)
     assets_len = fread(assets, 1, sizeof assets, f);
     fclose(f);
 
+    if (argc > 2 && !strcmp(argv[1], "-s")) {
+        shots = fopen(argv[2], "wb");
+        if (!shots) return 2;
+        result_t r;
+        scenario_t sc = { "screens", argc > 3 ? (uint32_t)atoi(argv[3]) : 1u, 0, 0, 0,
+                          -1, -1, true, 3600000u, 2, true };
+        run(&sc, &r);
+        return fclose(shots) != 0;
+    }
     if (verbose) {          /* sim -v [loss corrupt seed]: one match, traced */
         const double loss = argc > 2 ? atof(argv[2]) : 0.1;
         const double corrupt = argc > 3 ? atof(argv[3]) : 0.02;
         const int seed = argc > 4 ? atoi(argv[4]) : 1;
         result_t r;
         scenario_t sc = { "traced", (uint32_t)seed, loss, corrupt,
-                          (uint32_t)((seed - 1) % 4) * 700u, -1, -1, false, 3600000u };
+                          (uint32_t)((seed - 1) % 4) * 700u, -1, -1, false, 7200000u,
+                          1 + (seed - 1) % MAX_MATCH, false };
         printf("loss %.2f, CRC errors %.2f, seed %d\n", loss, corrupt, seed);
         run(&sc, &r);
         printf("end %.1f s, timeout %d, over %d/%d, states %u/%u\n", r.end_ms / 1000.0,

@@ -15,11 +15,16 @@ from title_art import add_title
 USB = os.environ.get("BAL_USB") == "1"
 
 a = Assets("BALLISTIC")
-a.table("T_MSG", [            # indexed by the MSG_* enum of ballistic_app.c
+a.table("T_MSG", [            # indexed by the MSG_* enum of ballistic.h
     "PRESS MENU",             # MSG_PRESS
     "1 LOCAL 2 PLAYERS",      # MSG_LOCAL
     "2 HOST GAME",            # MSG_HOST
     "3 JOIN GAME",            # MSG_JOIN
+    "4 VS BOT",               # MSG_BOT
+    "5 HISTORY",              # MSG_HISTORY
+    "1 EASY",                 # MSG_EASY
+    "2 MEDIUM",               # MSG_MEDIUM
+    "3 HARD",                 # MSG_HARD
     "WAITING PLAYER..",       # MSG_WAITING
     "SEARCHING GAME..",       # MSG_SEARCH
     "CONNECTING..",           # MSG_CONNECTING
@@ -36,6 +41,14 @@ a.table("T_MSG", [            # indexed by the MSG_* enum of ballistic_app.c
     " LEFT",                  # MSG_BYE: the same
     "DESYNC !",               # MSG_DESYNC
     "NO PLAYER FOUND",        # MSG_NO_PLAYER
+    "MENU: REMATCH",          # MSG_AGAIN
+    "REMATCH..",              # MSG_ASKING
+    "HISTORY",                # MSG_MATCHES
+    "NO MATCH YET",           # MSG_NO_MATCH
+    "SHELL",                  # MSG_SHELL, then the other weapons in order
+    "BIG",                    # MSG_BIG
+    "TRIPLE",                 # MSG_TRIPLE
+    "DRILL",                  # MSG_DRILL
 ])
 if not USB:
     add_fsk_sequences(a)

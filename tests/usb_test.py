@@ -52,22 +52,22 @@ def match(mode, seed, loss=0.0, quit_turn=-1, junk=False, cut_ms=0):
     if now >= LIMIT_MS:
         radio.kill()
     err = radio.communicate()[1].decode().split()
-    if radio.returncode or len(err) != 6:
+    if radio.returncode or len(err) % 3:
         raise RuntimeError(f"FAIL {mode} seed {seed}: radio exit {radio.returncode}, {err}\n"
                          + "\n".join(lines))
-    winner, me, state, desync, lost, bye = map(int, err)
-    return dict(winner=winner, me=me, hash=state, desync=desync, lost=lost, bye=bye,
+    *matches, (desync, lost, bye) = zip(*[map(int, err)] * 3)
+    return dict(matches=matches, desync=desync, lost=lost, bye=bye,
                 pc=pc, lines=lines, ms=now)
 
 
 def rejoin():
     """The radio vanishes during a match, then joins again: a new match."""
     lines = []
-    pc = p2.Player2(rng=random.Random(1), say=lines.append, aim=lambda g: (45, 60))
+    pc = p2.Player2(rng=random.Random(1), say=lines.append, aim=lambda g: (45, 60, 0, 0))
 
     def join():
         pc.feed(p2.ref.frame(p2.ref.T_JOIN, pc.my_session, 1, "F4AAA",
-                             pc.my_seed.to_bytes(4, "little") + b"\1" + p2.TAG))
+                             pc.my_seed.to_bytes(4, "little") + bytes([p2.ref.GAME_VERSION]) + p2.TAG))
     join()
     first, now = pc.session, 0
     while not pc.lost and now < 60000:
@@ -109,19 +109,20 @@ def main():
             r = next(played)
             name = f"{mode} seed {i + 1} loss {loss}"
             done = r["results"]
-            check(r["winner"] != 255 and len(done) >= 1, name + ": match not finished", r)
-            if done:
-                w, me, h, desync = done[0]
-                check((w, h) == (r["winner"], r["hash"]), name + ": final states differ", r)
-                check(me != r["me"] and me == (mode == "host"), name + ": wrong roles", r)
+            check(len(r["matches"]) == len(done) == 2, name + ": match and rematch not finished", r)
+            for (winner, radio, state), (w, me, h, desync) in zip(r["matches"], done):
+                check((w, h) == (winner, state), name + ": final states differ", r)
+                check(me != radio, name + ": wrong roles", r)
                 check(not desync and not r["desync"], name + ": DESYNC", r)
                 wins[2 if w == 2 else int(w == me)] += 1
+            check([m[1] for m in r["matches"]] == ([0, 1] if mode == "host" else [1, 0]),
+                  name + ": sides not swapped", r)
             if loss == 0:
                 check(not r["lost"], name + ": LINK LOST on a clean link", r)
             resumed += r["lost"]
             turns += sum(s.startswith("turn") for s in r["lines"])
             longest = max(longest, r["ms"])
-        print(f"loss {loss:3.0%}: {runs} matches, {turns} shots, "
+        print(f"loss {loss:3.0%}: {2 * runs} matches, {turns} shots, "
               f"LINK LOST then resumed in {resumed}, longest {longest / 1000:.0f} s")
 
     r = next(played)
@@ -131,7 +132,7 @@ def main():
         r = next(played)
         done = r["results"]
         check(any("answers again" in s for s in r["lines"]) and len(done) >= 1
-              and (done[0][0], done[0][2]) == (r["winner"], r["hash"])
+              and [(m[0], m[2]) for m in done] == [(m[0], m[2]) for m in r["matches"]]
               and not done[0][3] and not r["desync"], mode + ": link cut for 20 s", r)
     ok, r = rejoin()
     check(ok, "radio gone, then joins again", r)

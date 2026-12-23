@@ -27,12 +27,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import bal_ref as ref   # noqa: E402
 
 USB_VID, USB_PID = 0x36B7, 0xFFFF       # the F4HWN firmware's USB serial port
-TAG = b"BAL0.2"
+TAG = b"BAL0.4"
 INVITE_MS = 2000                        # a cable: no air time to spare
 ACK_WAIT_MS, TRIES = 1400, 6            # as the radio
 STEP_MS, BOOM_MS = 20, 400              # the radio's animation of a shot
 THINK_MS = 1000
-NAMES = {1: "INVITE", 2: "JOIN", 3: "SHOT", 4: "ACK", 5: "BYE"}
+PING_MS = 45000                         # silence before "still there?"
+NAMES = {1: "INVITE", 2: "JOIN", 3: "SHOT", 4: "ACK", 5: "BYE", 6: "PING", 7: "REMATCH"}
+WEAPONS = ("shell", "big", "triple", "drill")
 
 LOBBY, JOINING, MATCH = "lobby", "joining", "match"
 
@@ -41,21 +43,24 @@ def int8(v):
     return (v + 128 & 0xFF) - 128
 
 
-def simulate(game, angle, power):
-    """Play a shot on game.  Returns (result, x, y, steps)."""
-    s = game.fire(angle, power)
-    while (res := game.step(s)) == ref.FLYING:
-        pass
-    x, y = s["x"] >> 8, s["y"] >> 8
-    if res == ref.IMPACT:
-        game.explode(x, y)
-    else:
-        game.next_turn()
-    return res, x, y, s["steps"]
+def simulate(game, angle, power, weapon):
+    """Play a shot on game.  Returns (weapon really fired, impacts, steps)."""
+    weapon, impacts, steps = game.load(weapon), [], 0
+    for n in range(ref.WEAPONS[weapon][4]):
+        s = game.fire(angle, power, weapon, n)
+        while (res := game.step(s)) == ref.FLYING:
+            pass
+        steps += s["steps"]
+        if res == ref.IMPACT:
+            impacts.append((s["x"] >> 8, s["y"] >> 8))
+            game.explode(*impacts[-1], weapon)
+    game.next_turn()
+    return weapon, impacts, steps
 
 
 def bot_aim(game, rng, error):
-    """The best shot by brute force, then spoiled by up to `error`."""
+    """The best shot by brute force, then spoiled by up to `error`.  Returns
+    (angle, power, weapon, columns to move)."""
     me = game.turn & 1
     left = game.tank_x[me] > game.tank_x[me ^ 1]
     best, found = -1000, (135 if left else 45, 60)
@@ -71,14 +76,18 @@ def bot_aim(game, rng, error):
             hurt = []
             for i in (me, me ^ 1):
                 d = max(abs(x - game.tank_x[i]), abs(y - (game.tank_y(i) - 2)))
-                hurt.append(max(0, ref.DMG_RANGE - d))
+                hurt.append(max(0, ref.WEAPONS[ref.SHELL][1] - d))
             # damage first, then the distance to the target
             score = 100 * (hurt[1] - 2 * hurt[0]) - abs(x - game.tank_x[me ^ 1])
             if score > best:
                 best, found = score, (angle, power)
     angle = found[0] + rng.randint(-error, error)
     power = found[1] + rng.randint(-error, error)
-    return max(0, min(180, angle)), max(1, min(100, power))
+    # a special weapon now and then, when the shot should hit
+    weapon = rng.randrange(8) if best > 0 else ref.SHELL
+    if weapon >= len(WEAPONS) or weapon and not game.ammo[me][weapon - 1]:
+        weapon = ref.SHELL
+    return max(0, min(180, angle)), max(1, min(100, power)), weapon, 0
 
 
 class Player2:
@@ -95,6 +104,8 @@ class Player2:
         self.peer, self.desync, self.results = "", False, []
         self.pending = None             # (frame, seq) waiting for its ACK
         self.tries = self.deadline = self.play_at = 0
+        self.finished = False           # the last match ended, a rematch may come
+        self.heard = 0
         self.lost = False               # our shot is not acknowledged after TRIES
         self.lobby()
 
@@ -163,6 +174,7 @@ class Player2:
 
     def on_frame(self, ftype, f):
         p, session = f[11:22], int.from_bytes(f[2:4], "little")
+        self.heard = self.now
         call = f[5:11].rstrip(b"\0").decode("ascii", "replace")
         if ftype == ref.T_INVITE:
             # During a match too: the radio has left it and hosts another.
@@ -180,8 +192,23 @@ class Player2:
                 self.start(0)
             elif self.state == MATCH and session == self.session:
                 self.ack(f)             # our ACK got lost
+        elif ftype == ref.T_REMATCH and self.game:
+            if self.state == MATCH and session == (self.session - 1) & 0xFFFF:
+                self.ack(f)             # our ACK got lost
+            elif session == self.session:
+                if self.state == MATCH and self.game.winner() != ref.NONE:
+                    self.delivered()    # it saw our last shot
+                    self.end_of_turn()
+                if self.state == LOBBY and self.finished:
+                    self.ack(f)
+                    self.session = (session + 1) & 0xFFFF
+                    self.seed = int.from_bytes(p[:4], "little")
+                    self.start(self.me ^ 1)     # sides are swapped
         elif session != self.session:
             return
+        elif ftype == ref.T_PING:
+            if self.state == MATCH:
+                self.ack(f)
         elif ftype == ref.T_ACK:
             if self.pending and p[0] == self.pending[1]:
                 self.delivered()
@@ -196,14 +223,21 @@ class Player2:
             self.ack(f)
             if ahead == 0:
                 self.delivered()        # its shot implies ours arrived
+                self.game.tank_x[self.me ^ 1] = max(6, min(121, p[6]))
+                self.game.fuel[self.me ^ 1] = p[7]
                 if int.from_bytes(p[3:5], "little") != self.game.hash():
                     self.desync = True
                     self.say("DESYNC: the radio's game state differs from ours!")
-                self.shoot(p[1], p[2])
+                self.shoot(p[1], p[2], p[5])
                 self.end_of_turn()
-        elif ftype == ref.T_BYE and self.state == MATCH:
-            self.say(f"{self.peer} left the game.")
-            self.lobby()
+        elif ftype == ref.T_BYE:
+            if self.state == MATCH and self.game.winner() != ref.NONE:
+                self.pending = None     # it leaves after our winning shot
+                self.end_of_turn()
+            self.finished = False
+            if self.state == MATCH:
+                self.say(f"{self.peer} left the game.")
+                self.lobby()
 
     # ---- game ----
 
@@ -212,22 +246,25 @@ class Player2:
 
     def start(self, me):
         self.me, self.game, self.state = me, ref.Game(self.seed), MATCH
-        self.desync = False
+        self.desync = self.finished = self.lost = False
+        self.pending = None
+        self.heard = self.now
         self.say(f"Match against {self.peer or '?'}: seed {self.seed:08x}, "
                  f"you are the tank on the {'right' if me else 'left'}, "
                  f"{'the radio' if me else 'the PC'} shoots first.")
         self.play_at = self.now + THINK_MS
 
-    def shoot(self, angle, power):
+    def shoot(self, angle, power, weapon):
         who = "PC   " if self.my_turn() else "radio"
         turn = self.game.turn
-        res, x, y, steps = simulate(self.game, angle, power)
+        weapon, impacts, steps = simulate(self.game, angle, power, weapon)
         hp = self.game.hp
-        self.say(f"turn {turn:3}  {who} A{angle} P{power}: "
-                 f"{f'impact at {x},{y}' if res == ref.IMPACT else 'out of the field'}, "
+        self.say(f"turn {turn:3}  {who} A{angle} P{power} {WEAPONS[weapon]}: "
+                 f"{'impact at ' + ' '.join(f'{x},{y}' for x, y in impacts) if impacts else 'out of the field'}, "
                  f"hit points: PC {hp[self.me]}, radio {hp[self.me ^ 1]}")
         # let the radio show the shot before we play the next one
-        self.play_at = self.now + steps * STEP_MS + BOOM_MS + THINK_MS
+        self.play_at = self.now + steps * STEP_MS + len(impacts) * BOOM_MS + THINK_MS
+        self.heard = self.play_at       # its turn starts about then
 
     def end_of_turn(self):
         w = self.game.winner()
@@ -237,6 +274,8 @@ class Player2:
         self.say("DRAW" if w == ref.DRAW else
                  "The PC wins." if w == self.me else "The radio wins.")
         self.lobby()
+        self.finished = True
+        self.say("Or MENU on the radio for a rematch.")
 
     def tick(self, now):
         self.now = now
@@ -264,14 +303,18 @@ class Player2:
             shot = self.aim(self.game)
             if shot is None:            # the human has not decided yet
                 return
-            angle, power = shot
+            angle, power, weapon, columns = shot
+            for _ in range(abs(columns)):
+                self.game.move(1 if columns > 0 else -1)
             h = self.game.hash()
-            self.send(ref.T_SHOT, bytes([self.game.turn, angle, power, h & 255, h >> 8]),
-                      reliable=True)
-            self.shoot(angle, power)
+            self.send(ref.T_SHOT, bytes([self.game.turn, angle, power, h & 255, h >> 8,
+                      weapon, self.game.tank_x[self.me], self.game.fuel[self.me]]), reliable=True)
+            self.shoot(angle, power, weapon)
+        elif self.state == MATCH and not self.my_turn() and now - self.heard > PING_MS:
+            self.send(ref.T_PING, reliable=True)
 
     def quit(self):
-        if self.state == MATCH:
+        if self.state == MATCH or self.finished:
             self.loss = 0
             self.send(ref.T_BYE)
 
@@ -292,7 +335,7 @@ def field(game):
 
 
 class Keyboard:
-    """Asks for "angle power" without blocking the link."""
+    """Asks for "angle power weapon move" without blocking the link."""
 
     def __init__(self):
         self.lines, self.asked = queue.Queue(), None
@@ -312,15 +355,19 @@ class Keyboard:
             print(field(game))
             print(f"You are tank {(game.turn & 1) + 1}.  Wind: "
                   f"{'none' if not w else f'{abs(w)} to the ' + ('right' if w > 0 else 'left')}")
+            me = game.turn & 1
+            print("Weapons: 0 shell, " + ", ".join(
+                f"{i} {WEAPONS[i]} x{game.ammo[me][i - 1]}" for i in (1, 2, 3))
+                + f".  Fuel: {game.fuel[me]}")
             self.prompt()
         try:
             line = self.lines.get_nowait()
         except queue.Empty:
             return None
         try:
-            angle, power = map(int, line.split())
-            if 0 <= angle <= 180 and 1 <= power <= 100:
-                return angle, power
+            angle, power, weapon, columns = (list(map(int, line.split())) + [0, 0])[:4]
+            if 0 <= angle <= 180 and 1 <= power <= 100 and 0 <= weapon < len(WEAPONS):
+                return angle, power, weapon, columns
         except ValueError:
             pass
         self.prompt()
@@ -328,7 +375,8 @@ class Keyboard:
 
     @staticmethod
     def prompt():
-        print("angle (0 right, 90 up, 180 left) and power (1-100), e.g. 135 60: ",
+        print("angle (0 right, 90 up, 180 left), power (1-100), then if you like the weapon "
+              "(0-3) and columns to move (- left), e.g. 135 60 or 135 60 1 -5: ",
               end="", flush=True)
 
 
