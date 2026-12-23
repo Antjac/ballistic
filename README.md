@@ -34,6 +34,7 @@ port/uvk5/
                       loop, FSK driver), the leaf_*.c are loaded in turn;
                       title_art.py draws the title screen at build time
   common/             linker script, generator of the FSK register sequences
+CHANGELOG.md          what each version changes, and the firmware it needs
 doc/PROTOCOL.md       normative specification (rules, physics, frames)
 tests/                Python reference and agreement test against the C core,
                       decoder test on synthetic recordings (fsk_wav.py)
