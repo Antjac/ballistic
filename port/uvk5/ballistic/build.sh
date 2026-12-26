@@ -14,7 +14,7 @@ if [ "$DIR" = ballistic_usb ]; then
   REQUIRE="--require serial"
   export BAL_USB=1
 fi
-APP_VER="0.4.0"
+APP_VER="0.4.1"
 APP_TAG="BAL${APP_VER%.*}"     # in INVITE/JOIN: name + version, 6 ASCII bytes
 APP_API_MIN=5                  # firmware v8.0.0: paged apps, record log
 APP_VMA=${APP_VMA:-0x20000280}
