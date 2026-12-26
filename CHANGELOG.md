@@ -11,6 +11,13 @@ What changes for players and for the protocol. The apps are in the
 
 There was no 0.3.
 
+## Unreleased
+
+### Changed
+- Over the air and over USB, the other player's tank drives to its new place,
+  column by column, before its shot leaves, instead of jumping there. Nothing
+  more is transmitted: the frames and the rules are those of 0.4.0.
+
 ## 0.4.0 - 2026-12-23
 
 **Requires the firmware v8.0.0**, and does not run on v7 or older. Only run in
