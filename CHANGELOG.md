@@ -5,13 +5,15 @@ What changes for players and for the protocol. The apps are in the
 
 | Ballistic | Firmware F4HWN | Protocol / rules | Plays over the air with |
 |---|---|---|---|
-| 0.4.0 | **v8.0.0** | 2 / 2 | 0.4 |
+| 0.4.0, 0.4.1 | **v8.0.0** | 2 / 2 | 0.4 |
 | 0.2.0, 0.2.1 | v7 (Labs) | 2 / 1 | 0.2 |
 | 0.1.0, 0.1.1 | v7 (Labs) | 1 / 1 | 0.1 |
 
 There was no 0.3.
 
-## Unreleased
+## 0.4.1 - 2026-12-26
+
+Plays with 0.4.0. Only run in the simulator so far, not on a radio.
 
 ### Changed
 - Over the air and over USB, the other player's tank drives to its new place,
