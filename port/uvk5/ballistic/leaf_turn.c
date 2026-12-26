@@ -2,6 +2,8 @@
 #include "ballistic.h"
 #include "bal_turn.c"
 
+#define ROLL_MS 20u     /* per column of the other tank's drive, plus the drawing */
+
 /* Notes in a row: Hz / 8, up to a 0. */
 static void play(const uint8_t *n, uint8_t ms)
 {
@@ -51,13 +53,30 @@ static void launch(void)
     g.state = ST_FLY;
 }
 
-/* The shooter's g.angle, g.power and g.weapon.  Its tank has moved already. */
+/* The shooter's g.angle, g.power and g.weapon.  Its tank has moved already,
+ * except in a replay: it first drives to g.goal, one column per call and per
+ * screen drawn, without a sound (the modem must hear a repeated SHOT). */
 SHARED void turn_fire(void)
 {
     LEAF_CHECK(LEAF_TURN);
     const uint8_t who = shooter();
+    const bool replay = g.todo == DO_REPLAY;
+    if (replay) {
+        uint8_t *x = &g.gm->tank_x[who];
+        if (g.state != ST_REMOTE) {      /* either player left meanwhile */
+            g.todo = DO_NOTHING;
+            return;
+        }
+        if (*x != g.goal) {
+            *x += *x < g.goal ? 1 : -1;
+            A->delay_ms(ROLL_MS);
+            g.dirty = true;
+            return;
+        }
+    }
+    g.todo = DO_NOTHING;
     const uint16_t h = bal_hash(g.gm);
-    if (g.todo == DO_REPLAY) {
+    if (replay) {
         if (h != g.hash) g.desync = true;
     } else if (!offline()) {
         const uint8_t p[8] = { g.gm->turn, g.angle[who], g.power[who], (uint8_t)h,
