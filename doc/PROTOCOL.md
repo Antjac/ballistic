@@ -197,6 +197,8 @@ identical bits, which the receiver needs to hold its bit timing.
 In a SHOT, `tank_x` and `fuel` are the shooter's after driving. The receiver
 sets them (`tank_x` limited to 6..121), then compares `hash`: it is the state
 after driving and **before** the shot, the round not yet taken.
+A terminal may show the tank driving there before the shot; the way it took is
+not sent.
 
 Apart from INVITE and a repeated REMATCH (below), a frame whose session is not
 the game's is ignored.

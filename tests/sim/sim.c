@@ -107,6 +107,8 @@ typedef struct {
     app_log_queue_t *queue;
     uint32_t lost_since;
     uint8_t last_state;
+    uint8_t seen_state, seen_turn, seen_x;      /* watch() */
+    bool rolling;
 } radio_t;
 
 typedef struct { int from; uint32_t start, end; uint8_t f[BAL_FRAME_LEN]; bool done; } air_t;
@@ -121,6 +123,10 @@ static result_t *res;
 static uint8_t assets[4096];
 static size_t assets_len;
 static bool verbose;
+/* Someone leaves while a tank drives before a replayed shot: B, which has just
+ * fired after a long drive (1), or A, which watches it (2). */
+static int quit_roll;
+static unsigned rolled, cut[3];             /* columns seen; drives cut short, by quit_roll */
 static uint64_t chan_rng;
 
 static double chan_rand(void)               /* splitmix64 -> [0,1) */
@@ -392,6 +398,7 @@ static void plan(radio_t *r, const bal_game_t *gm)
     if (r->want && !gm->ammo[me][r->want - 1]) r->want = 0;
     r->moves = (int)(m_rand() % 6u);
     r->dir = m_rand() & 1u ? 1 : -1;
+    if (quit_roll && r->id) { r->moves = 25; r->dir = gm->tank_x[1] > 94 ? -1 : 1; }
 }
 
 static uint8_t decide(radio_t *r, const sim_view_t *v)
@@ -467,6 +474,11 @@ static uint8_t decide(radio_t *r, const sim_view_t *v)
         res->turns++;
         return APP_KEY_MENU;
     }
+    case SIM_ST_FLY:
+        if (quit_roll != 1 || !guest || v->shooter != v->me ||
+            r->wait++ < 45) return APP_KEY_INVALID;    /* ~0.5 s: after the ACK */
+        r->leaving = true;
+        return APP_KEY_EXIT;
     case SIM_ST_OVER:
         if (!r->seen_over) {
             r->seen_over = true;
@@ -488,9 +500,42 @@ static uint8_t decide(radio_t *r, const sim_view_t *v)
     }
 }
 
+/* The other player's tank drives one column at a time to where it fires, and
+ * no shot leaves once the match is over or left. */
+static void watch(radio_t *r)
+{
+    sim_view_t v;
+    r->view(&v);
+    const uint8_t was = r->seen_state, x = v.game_valid ? v.game.tank_x[v.shooter] : 0;
+    if (v.state == SIM_ST_FLY && (was == SIM_ST_OVER || was <= SIM_ST_JOINING)) {
+        fprintf(stderr, "a shot left after the match\n");
+        exit(2);
+    }
+    if (r->rolling && (v.state == SIM_ST_OVER || v.state == SIM_ST_MENU)) cut[quit_roll]++;
+    r->rolling = false;
+    if (was == SIM_ST_REMOTE && (v.state == SIM_ST_REMOTE || v.state == SIM_ST_FLY) &&
+        v.game.turn == r->seen_turn && x != r->seen_x) {
+        if (abs(x - r->seen_x) != 1 || v.state == SIM_ST_FLY) {
+            fprintf(stderr, "the other tank jumped from %u to %u\n", r->seen_x, x);
+            exit(2);
+        }
+        rolled++;
+        r->rolling = true;
+        if (quit_roll == 2 && !r->id) {         /* EXIT, now */
+            r->key = APP_KEY_EXIT;
+            r->hold = 2;
+            r->gap = 2;
+        }
+    }
+    r->seen_state = v.state;
+    r->seen_x = x;
+    if (v.game_valid) r->seen_turn = v.game.turn;
+}
+
 static uint8_t m_get_key(void)
 {
     radio_t *r = cur;
+    watch(r);
     if (r->hold > 0) { r->hold--; return r->key; }
     if (r->gap > 0) { r->gap--; return APP_KEY_INVALID; }
     sim_view_t v;
@@ -703,6 +748,17 @@ static void special(void)
     check(r.bye_seen, sc.name, 3, "BYE not seen by the host");
     printf("%-26s host saw it: %s\n", sc.name, r.bye_seen ? "yes" : "no");
 
+    /* Someone leaves while the guest's tank drives on the host's screen: its
+     * shot must not leave (watch).  A BYE may get lost: nobody acknowledges it. */
+    for (quit_roll = 1; quit_roll <= 2; quit_roll++)
+        for (uint32_t seed = 1; seed <= 12u; seed++) {
+            sc = (scenario_t){ "quit during a drive", seed, 0, 0, 0, -1, -1, false, 120000u, 1, false };
+            run(&sc, &r);
+        }
+    quit_roll = 0;
+    check(cut[1] && cut[2], sc.name, 0, "no drive was interrupted");
+    printf("%-26s 24 matches, drives cut short: %u by a BYE, %u by EXIT\n", sc.name, cut[1], cut[2]);
+
     /* The guest dies while the host's shot waits for its ACK. */
     sc = (scenario_t){ "guest dies, host's turn", 4, 0, 0, 0, -1, 2, false, 600000u, 1, false };
     run(&sc, &r);
@@ -789,6 +845,8 @@ int main(int argc, char **argv)
     matches("10% loss", 50, 0.10, 0.0);
     matches("20% loss, 2% CRC errors", 50, 0.20, 0.02);
     matches("40% loss, 5% CRC errors", 30, 0.40, 0.05);
+    check(rolled, "drives", 0, "the other tank never drove");
+    printf("%-26s %u columns seen, one at a time\n", "drives replayed", rolled);
     puts("");
     special();
     puts("");

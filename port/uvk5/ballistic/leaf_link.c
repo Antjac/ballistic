@@ -71,7 +71,7 @@ SHARED void link_frame(uint8_t type)
         if (ahead == 0) {
             const uint8_t who = shooter(), x = p[6];
             g.pending = g.lost = false;  /* its shot implies ours arrived */
-            g.gm->tank_x[who] = x < 6u ? 6u : x > 121u ? 121u : x;
+            g.goal = x < 6u ? 6u : x > 121u ? 121u : x;   /* turn_fire drives */
             g.gm->fuel[who] = p[7];
             g.angle[who] = p[1];
             g.power[who] = p[2];
