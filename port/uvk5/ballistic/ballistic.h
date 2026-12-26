@@ -80,6 +80,7 @@ struct globals {
     bool stuck;                          /* the tank could not move         */
     uint8_t mute;                        /* 1: no sound; the saved setting  */
     uint8_t todo;                        /* DO_*                             */
+    uint8_t goal;                        /* DO_REPLAY: where their tank goes */
     bool asked;                          /* our REMATCH waits for its ACK    */
     uint8_t angle[2], power[2], wins[3]; /* wins: player 1 / us, 2 / them, draws */
     uint8_t dots[2];                     /* points in each trail             */

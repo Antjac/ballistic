@@ -96,6 +96,8 @@ LOST`, rematches). It checks:
   that goes silent gives `LINK LOST`, during either player's turn;
 - matches against the bot at each level, with nothing transmitted, and the
   history that follows;
+- the other player's tank drives to its new place one column at a time, and
+  its shot does not leave if a player quits meanwhile;
 - no leaf is called while another one is loaded, nothing is drawn outside the
   screen, the radio never transmits during a sound, and the speaker is off on
   exit.

@@ -263,8 +263,7 @@ static void act(void)
         g.todo = DO_NOTHING;
         if (leaf(LEAF_TURN)) turn_begin();
     } else if (leaf(LEAF_TURN)) {
-        turn_fire();
-        g.todo = DO_NOTHING;
+        turn_fire();                             /* clears g.todo when done */
     }
 }
 
@@ -420,7 +419,7 @@ void app_main(const app_api_t *api)
     uint8_t frame = 0;
     while (g.running) {
         poll_key();
-        act();
+        if (g.todo != DO_REPLAY) act();     /* a replay: one step per screen */
         if (g.radio && !g.sound) link_tick();            /* deaf meanwhile */
         if (g.state == ST_REMOTE && g.mode == MODE_BOT && leaf(LEAF_SETUP) && setup_bot())
             g.todo = DO_SHOOT;
