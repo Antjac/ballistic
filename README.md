@@ -98,6 +98,7 @@ LOST`, rematches). It checks:
   history that follows;
 - the other player's tank drives to its new place one column at a time, and
   its shot does not leave if a player quits meanwhile;
+- only `MENU` fires: the pulses that a cable puts on `PTT` do nothing;
 - no leaf is called while another one is loaded, nothing is drawn outside the
   screen, the radio never transmits during a sound, and the speaker is off on
   exit.
@@ -141,7 +142,7 @@ the apps differently. Installing or updating Ballistic erases its history.
 | `UP` / `DOWN` | power + / − |
 | `7` / `9` | drive the tank left / right, hold to keep going (30 columns of fuel per match); two falling notes: blocked, or out of fuel |
 | `5` | next weapon |
-| `MENU` or `PTT` | fire |
+| `MENU` | fire (`PTT` does nothing: a cable on the K-plug can trigger it) |
 | `MENU` | after `LINK LOST`: send again; at the end of a match: rematch |
 | `*` | sound on / off, also in the menus (remembered) |
 | `EXIT` | quit (over the air, tells the opponent with a BYE) |
