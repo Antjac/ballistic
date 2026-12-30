@@ -109,6 +109,7 @@ typedef struct {
     uint8_t last_state;
     uint8_t seen_state, seen_turn, seen_x;      /* watch() */
     bool rolling;
+    uint32_t idle;
 } radio_t;
 
 typedef struct { int from; uint32_t start, end; uint8_t f[BAL_FRAME_LEN]; bool done; } air_t;
@@ -500,13 +501,18 @@ static uint8_t decide(radio_t *r, const sim_view_t *v)
     }
 }
 
-/* The other player's tank drives one column at a time to where it fires, and
- * no shot leaves once the match is over or left. */
+/* The other player's tank drives one column at a time to where it fires, no
+ * shot leaves once the match is over or left, and only MENU fires. */
 static void watch(radio_t *r)
 {
     sim_view_t v;
     r->view(&v);
     const uint8_t was = r->seen_state, x = v.game_valid ? v.game.tank_x[v.shooter] : 0;
+    if (v.state == SIM_ST_AIM && was != SIM_ST_AIM) r->key = APP_KEY_INVALID;
+    if (v.state == SIM_ST_FLY && was == SIM_ST_AIM && r->key != APP_KEY_MENU) {
+        fprintf(stderr, "a shot left without MENU\n");
+        exit(2);
+    }
     if (v.state == SIM_ST_FLY && (was == SIM_ST_OVER || was <= SIM_ST_JOINING)) {
         fprintf(stderr, "a shot left after the match\n");
         exit(2);
@@ -550,7 +556,8 @@ static uint8_t m_get_key(void)
         return APP_KEY_INVALID;
     }
     const uint8_t k = decide(r, &v);
-    if (k == APP_KEY_INVALID) return k;
+    /* No key: now and then the pulse that a K-plug cable puts on PTT. */
+    if (k == APP_KEY_INVALID) return ++r->idle % 37u ? k : APP_KEY_PTT;
     r->key = k;
     r->hold = 1;                              /* down for 2 ticks */
     r->gap = 2;
