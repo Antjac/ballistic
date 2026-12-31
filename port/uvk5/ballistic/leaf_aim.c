@@ -7,7 +7,7 @@ SHARED bool aim_key(uint8_t k, bool repeat)
     LEAF_CHECK(LEAF_AIM);
     const uint8_t who = shooter();
     uint8_t *a = &g.angle[who], *pw = &g.power[who];
-    if (!repeat && (k == APP_KEY_MENU || k == APP_KEY_PTT))
+    if (!repeat && k == APP_KEY_MENU)
         return true;
     if (!repeat && k == APP_KEY_5) {                   /* next one loaded */
         do g.weapon = (g.weapon + 1u) % BAL_WEAPONS;

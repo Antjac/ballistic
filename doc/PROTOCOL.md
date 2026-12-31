@@ -308,9 +308,10 @@ TX enable) and `0x1068` to receive (bit 12 RX enable). The 24 data bytes are
 on the air exactly as in section 4.
 
 Without the scrambler nothing breaks up long runs of identical bits, hence
-the `0x55` padding. Whether the BK4819 keeps bit timing through the runs that
-remain (a callsign's NUL padding, zero bytes in a seed or a hash) has not been
-checked on a radio yet.
+the `0x55` padding. Matches have been played over the air this way (Ballistic
+0.4.2, UV-K5 V3 and UV-K1). How well the BK4819 keeps bit timing through the
+runs that remain (a callsign's NUL padding, zero bytes in a seed or a hash) has
+not been measured.
 
 ### Sync word
 

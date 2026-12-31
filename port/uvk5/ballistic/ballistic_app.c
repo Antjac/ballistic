@@ -7,7 +7,7 @@
  * on the current VFO, for 2 minutes at most), 3 join (MENU joins the host
  * shown), 4 against a bot, 5 history.
  * Match: 4 / 6 turn the barrel left / right, UP / DOWN power, 7 / 9 move the
- * tank, 5 next weapon, MENU or PTT fire, EXIT quit; * sound on or off.  After a match MENU plays
+ * tank, 5 next weapon, MENU fires, EXIT quit; * sound on or off.  After a match MENU plays
  * again, EXIT goes back to the menu.
  *
  * PHY: the BK4819 FSK modem at 1200 bauds, driven from register sequences in
@@ -364,7 +364,9 @@ static void key(uint8_t k, bool repeat)
 static void poll_key(void)
 {
     const uint8_t k = A->get_key();
-    if (k >= APP_KEY_INVALID) {                 /* none, saver or wake */
+    /* None, saver or wake.  PTT is no key here: it shares its contact with
+     * the K-plug's serial RX, so a cable to a PC (K5Viewer) pulses it. */
+    if (k >= APP_KEY_INVALID || k == APP_KEY_PTT) {
         g.held = APP_KEY_INVALID;
         g.dirty |= k == APP_KEY_WAKE;
         return;
