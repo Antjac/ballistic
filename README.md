@@ -11,8 +11,9 @@ terminals later.
 > by v8.0.0, which changed the format of the apps. With firmware v7, take
 > [Ballistic 0.2.1](https://github.com/Antjac/ballistic/releases/tag/v0.2.1).
 >
-> **Ballistic 0.4 has only run in the simulator so far**, not on a radio. Local
-> play of 0.2 was tested on a UV-K5 V3; over-the-air play never was.
+> **Tested on real radios**, UV-K5 V3 and UV-K1, with Ballistic 0.4.2: over the
+> air between two radios, on a single radio, Ballistic USB against a PC, and
+> with UV Studio's live view connected.
 >
 > **Both players need 0.4**: the rules changed, 0.2 and 0.4 do not see each
 > other's games.
