@@ -13,7 +13,7 @@ There was no 0.3.
 
 ## 0.4.2 - 2026-12-30
 
-Plays with 0.4.0 and 0.4.1. **First 0.4 tested on real radios** (UV-K5 V3 and
+Plays with 0.4.0 and 0.4.1. **Tested on real radios** (UV-K5 V3 and
 UV-K1): over the air between two radios, on a single radio, Ballistic USB, and
 with UV Studio's live view connected.
 
@@ -24,7 +24,7 @@ with UV Studio's live view connected.
 
 ## 0.4.1 - 2026-12-26
 
-Plays with 0.4.0. Only run in the simulator before 0.4.2.
+Plays with 0.4.0.
 
 ### Changed
 - Over the air and over USB, the other player's tank drives to its new place,
@@ -33,8 +33,7 @@ Plays with 0.4.0. Only run in the simulator before 0.4.2.
 
 ## 0.4.0 - 2026-12-23
 
-**Requires the firmware v8.0.0**, and does not run on v7 or older. Only run in
-the simulator before 0.4.2.
+**Requires the firmware v8.0.0**, and does not run on v7 or older.
 
 ### Added
 - Play alone against the radio: `4 VS BOT`, three levels.
