@@ -5,6 +5,8 @@ same radio, or one player against the radio. It runs on the UV-K5 V3 and UV-K1 a
 **v8.0.0**. The game core is portable, so the game can be brought to other
 terminals later.
 
+By **Antoine ALEXANDRE, F4NWC** ([@Antjac](https://github.com/Antjac)).
+
 > **Firmware F4HWN v8.0.0 required.** Ballistic 0.4 uses paged apps and the
 > record log, new in v8.0.0 (overlay API level 5): it does not run on v7 or
 > older. The other way round, Ballistic 0.2.x is for firmware v7 and is refused
@@ -199,8 +201,6 @@ same source, with its frames sent to the USB-C serial port instead of the
 modem: a PC plays the second radio, and **nothing is transmitted**. It tests
 the screens, the keys and the link logic on a real radio, not the modem or the
 radio channel.
-
-> Tested against the simulated radio (`tests/run_usb.sh`), not on a real one yet.
 
 It needs a radio whose USB-C port carries data (UV-K5 V3, UV-K1; on older
 UV-K5s it only charges) and a data cable.
